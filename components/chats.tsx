@@ -1,0 +1,805 @@
+// Módulo de Chats: lista, conversación, adjuntos, ubicación en vivo, notas de voz
+"use client";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useStore } from "./store";
+import type { Chat, Contact, ID, Message } from "./types";
+import { Avatar, EmptyState, GroupAvatar, IconButton, MapPreview, Modal, Sheet, useEscape } from "./ui";
+import { Icon, HeyUBubble } from "./icons";
+import { APP_URL, dayLabel, fmtClock, fmtDayTime, fileSizeStr, gradCss, money, timeAgo } from "./data";
+import { WALLPAPERS, chatStyleClass } from "./theme";
+import { ContactInfo, GroupInfo } from "./contact-info";
+
+function lastTime(chat: Chat): number {
+  return chat.messages[chat.messages.length - 1]?.time ?? 0;
+}
+
+// ============ Lista de chats ============
+export function ChatList() {
+  const { s, openChat, openChatId, setStoryView } = useStore();
+  const [query, setQuery] = useState("");
+  const [newChatOpen, setNewChatOpen] = useState(false);
+  const [groupOpen, setGroupOpen] = useState(false);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = [...s.chats].sort((a, b) => lastTime(b) - lastTime(a));
+    if (!q) return list;
+    return list.filter((c) => {
+      const title = c.type === "group" ? c.name ?? "" : s.contacts.find((x) => x.id === c.members[0])?.name ?? "";
+      const inMsgs = c.messages.some((m) => m.text?.toLowerCase().includes(q));
+      return title.toLowerCase().includes(q) || inMsgs;
+    });
+  }, [s.chats, s.contacts, query]);
+
+  return (
+    <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="px-3 pb-2">
+        <div className="flex items-center gap-2 bg-surface rounded-2xl px-3.5 py-2.5 border border-line">
+          <Icon name="search" size={18} className="text-dim" />
+          <input
+            value={query} onChange={(e) => setQuery(e.target.value)}
+            placeholder="Buscar chats o mensajes"
+            className="bg-transparent outline-none text-sm w-full placeholder:text-dim"
+          />
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto pb-28">
+        {filtered.length === 0 && <EmptyState icon="chat" title="Sin chats" desc="Inicia una conversación con tus contactos" />}
+        {filtered.map((chat) => {
+          const last = chat.messages[chat.messages.length - 1];
+          const title = chat.type === "group" ? chat.name ?? "Grupo" : s.contacts.find((c) => c.id === chat.members[0])?.name ?? "Chat";
+          const contact = chat.type === "dm" ? s.contacts.find((c) => c.id === chat.members[0]) : undefined;
+          const online = chat.type === "dm" && contact?.online;
+          const active = chat.id === openChatId;
+          const st = contact ? s.stories.find((x) => x.userId === contact.id) : undefined;
+          const stUnseen = st ? st.items.some((i) => !s.seenStories.includes(i.id)) : false;
+          return (
+            <button key={chat.id} onClick={() => openChat(chat.id)}
+              className={`w-full flex items-center gap-3 px-4 py-3 text-left transition ${active ? "bg-white/5" : "hover:bg-white/5"}`}>
+              {chat.type === "dm" ? (
+                <span
+                  onClick={(e) => { if (st) { e.stopPropagation(); setStoryView({ userId: contact!.id, index: 0 }); } }}
+                  className={st ? "cursor-pointer" : ""}
+                  role={st ? "button" : undefined}
+                  aria-label={st ? `Ver estado de ${title}` : undefined}
+                >
+                  <Avatar name={title} grad={contact?.grad ?? ["#8b5cf6", "#ec4899"]} photo={contact?.photo} size={48}
+                    ring={!!st} seen={st ? !stUnseen : undefined} />
+                </span>
+              ) : (
+                <GroupAvatar name={title} grad={["#8b5cf6", "#22d3ee"]} size={48} />
+              )}
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-semibold truncate">{title}</span>
+                  {online && <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />}
+                </div>
+                <div className="flex items-center gap-1 text-sm text-dim">
+                  <PreviewText chat={chat} />
+                </div>
+              </div>
+              <div className="flex flex-col items-end gap-1.5 shrink-0">
+                <span className="text-xs text-dim">{last ? fmtDayTime(last.time) : ""}</span>
+                {chat.unread > 0 && (
+                  <span className="min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold text-white grid place-items-center" style={{ background: "var(--accent)" }}>
+                    {chat.unread}
+                  </span>
+                )}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="absolute bottom-[86px] right-4 flex flex-col items-end gap-3 z-20">
+        <button onClick={() => setGroupOpen(true)}
+          className="w-12 h-12 rounded-full bg-surface border border-line grid place-items-center shadow-xl active:scale-95 transition"
+          aria-label="Nuevo grupo" title="Nuevo grupo">
+          <Icon name="users" size={19} />
+        </button>
+        <button onClick={() => setNewChatOpen(true)}
+          className="active:scale-90 transition drop-shadow-2xl"
+          aria-label="Nuevo chat" title="Nuevo chat">
+          <HeyUBubble size={62} />
+        </button>
+      </div>
+
+      <NewChatSheet open={newChatOpen} onClose={() => setNewChatOpen(false)} onOpenGroup={() => { setNewChatOpen(false); setGroupOpen(true); }} />
+      <GroupCreator open={groupOpen} onClose={() => setGroupOpen(false)} />
+    </div>
+  );
+}
+
+function PreviewText({ chat }: { chat: Chat }) {
+  const { s } = useStore();
+  const last = chat.messages[chat.messages.length - 1];
+  if (!last) return <span className="truncate">Escribe tu primer mensaje</span>;
+  const prefix = chat.type === "group"
+    ? `${s.contacts.find((c) => c.id === last.from)?.name?.split(" ")[0] ?? (last.from === "me" ? "Tú" : "Miembro")}: `
+    : "";
+  const byKind: Record<string, string> = {
+    image: "Foto", video: "Video", audio: "Nota de voz", file: "Archivo",
+    location: "Ubicación", contact: "Contacto", link: "Enlace", product: "Producto", system: "Aviso",
+  };
+  const text = last.kind === "text" ? last.text ?? "" : byKind[last.kind] ?? last.kind;
+  return (
+    <>
+      {last.from === "me" && <Icon name="checkCheck" size={13} className={last.status === "read" ? "text-sky-400 shrink-0" : "shrink-0"} />}
+      <span className="truncate">{prefix}{text}</span>
+    </>
+  );
+}
+
+// ============ Seleccionar contacto para nuevo chat ============
+function NewChatSheet({ open, onClose, onOpenGroup }: { open: boolean; onClose: () => void; onOpenGroup: () => void }) {
+  const { s, toast } = useStore();
+  const contacts = s.contacts.filter((c) => c.distanceKm === undefined || c.matched);
+  const withoutApp = contacts.filter((c) => !c.onHeyU);
+  const invite = (c: Contact) => {
+    const body = encodeURIComponent(`¡Hola ${c.name.split(" ")[0]}! Únete a mí en Hey U!, la app para chatear, llamar y compartir. Descárgala aquí: ${APP_URL}`);
+    try { window.open(`sms:${(c.phone ?? "").replace(/\s/g, "")}?&body=${body}`, "_self"); } catch { /* no soportado */ }
+    toast(`Invitación por SMS lista para ${c.name.split(" ")[0]}`);
+  };
+  return (
+    <Sheet open={open} onClose={onClose} title="Nuevo chat">
+      <button onClick={onOpenGroup} className="w-full flex items-center gap-3 p-3 rounded-2xl hover:bg-white/5 text-left">
+        <span className="w-11 h-11 rounded-full grad grid place-items-center text-white"><Icon name="users" size={20} /></span>
+        <span className="font-semibold">Crear un grupo nuevo</span>
+      </button>
+      {withoutApp.length > 0 && (
+        <div className="bg-surface2 border border-line rounded-3xl p-3 mt-1 mb-2">
+          <p className="text-xs font-bold text-dim uppercase tracking-wide mb-1.5 px-1">Contactos sin Hey U! · invítalos por SMS</p>
+          {withoutApp.map((c) => (
+            <div key={c.id} className="flex items-center gap-3 p-2">
+              <Avatar name={c.name} grad={c.grad} photo={c.photo} size={38} />
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-semibold truncate">{c.name}</p>
+                <p className="text-[11px] text-dim truncate">{c.phone ?? "Móvil"}</p>
+              </div>
+              <button onClick={() => invite(c)}
+                className="text-xs font-bold rounded-full px-3 py-1.5 text-white shrink-0 active:scale-95 transition"
+                style={{ background: "var(--accent)" }}>
+                Invitar
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      <p className="text-xs font-bold text-dim uppercase tracking-wide mt-3 mb-1 px-3">Tus contactos</p>
+      {contacts.map((c) => <ContactRow key={c.id} contact={c} onSelect={onClose} />)}
+    </Sheet>
+  );
+}
+
+function ContactRow({ contact, onSelect }: { contact: Contact; onSelect: () => void }) {
+  const { chatOfContact, openChat } = useStore();
+  const click = () => {
+    const chat = chatOfContact(contact.id);
+    openChat(chat.id);
+    onSelect();
+  };
+  return (
+    <button onClick={click} className="w-full flex items-center gap-3 p-3 rounded-2xl hover:bg-white/5 text-left">
+      <span className="relative">
+        <Avatar name={contact.name} grad={contact.grad} photo={contact.photo} size={44} />
+        {contact.online && <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-400 border-2 border-[var(--bg)]" />}
+      </span>
+      <div className="min-w-0">
+        <p className="font-semibold truncate">{contact.name}</p>
+        <p className="text-xs text-dim truncate">{contact.online ? "en línea" : contact.bio ?? contact.handle}</p>
+      </div>
+    </button>
+  );
+}
+
+// ============ Crear grupo ============
+function GroupCreator({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { s, createGroup, openChat, toast } = useStore();
+  const [name, setName] = useState("");
+  const [sel, setSel] = useState<ID[]>([]);
+  const contacts = s.contacts.filter((c) => c.distanceKm === undefined || c.matched);
+  const close = () => { setName(""); setSel([]); onClose(); };
+  const create = () => {
+    if (!name.trim() || sel.length === 0) return;
+    const id = createGroup(name.trim(), sel);
+    openChat(id);
+    toast("Grupo creado");
+    close();
+  };
+  return (
+    <Modal open={open} onClose={close} title="Crear grupo">
+      <div className="flex items-center gap-3 mb-4">
+        <div className="w-14 h-14 rounded-full grid place-items-center text-white text-xl font-bold shrink-0" style={{ background: gradCss(["#8b5cf6", "#22d3ee"]) }}>
+          {name.trim() ? name.trim()[0].toUpperCase() : "G"}
+        </div>
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Nombre del grupo"
+          className="flex-1 bg-surface2 border border-line rounded-2xl px-4 py-3 outline-none focus:border-white/30 text-sm" />
+      </div>
+      <p className="text-xs font-bold text-dim uppercase tracking-wide mb-1">Agrega participantes</p>
+      <div className="max-h-56 overflow-y-auto -mx-2">
+        {contacts.map((c) => (
+          <button key={c.id} onClick={() => setSel((v) => v.includes(c.id) ? v.filter((x) => x !== c.id) : [...v, c.id])}
+            className="w-full flex items-center gap-3 p-2.5 rounded-2xl hover:bg-white/5 text-left">
+            <Avatar name={c.name} grad={c.grad} photo={c.photo} size={40} />
+            <span className="flex-1 font-medium text-sm truncate">{c.name}</span>
+            <span className={`w-[22px] h-[22px] rounded-full border-2 grid place-items-center shrink-0 ${sel.includes(c.id) ? "border-transparent" : "border-white/30"}`}
+              style={sel.includes(c.id) ? { background: "var(--accent)" } : undefined}>
+              {sel.includes(c.id) && <Icon name="check" size={12} stroke={3} />}
+            </span>
+          </button>
+        ))}
+      </div>
+      <button onClick={create} disabled={!name.trim() || sel.length === 0}
+        className="grad w-full text-white font-semibold rounded-2xl py-3 mt-4 disabled:opacity-40">
+        Crear grupo con {sel.length} {sel.length === 1 ? "participante" : "participantes"}
+      </button>
+    </Modal>
+  );
+}
+
+// ============ Vista de conversación ============
+export function ChatView({ chatId }: { chatId: ID }) {
+  const { s, openChat, contactById, chatTitle, sendMessage, markRead, reactMsg, setCall, openCamera, toast, typingChatId, starMsg, unblockContact, blockContact } = useStore();
+  const chat = s.chats.find((c) => c.id === chatId);
+  const [input, setInput] = useState("");
+  const [attachOpen, setAttachOpen] = useState(false);
+  const [locOpen, setLocOpen] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [recSec, setRecSec] = useState(0);
+  const [lightbox, setLightbox] = useState<Message | null>(null);
+  const [menuMsg, setMenuMsg] = useState<Message | null>(null);
+  const [infoOpen, setInfoOpen] = useState(false);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const recRef = useRef<MediaRecorder | null>(null);
+  const recChunks = useRef<Blob[]>([]);
+  const recSecRef = useRef(0);
+  useEscape(() => openChat(null), true);
+
+  const isDm = chat?.type === "dm";
+  const other = isDm ? contactById(chat.members[0]) : undefined;
+
+  useEffect(() => { if (chat) markRead(chat.id); }, [chat?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [chat?.messages.length]);
+  useEffect(() => { recSecRef.current = recSec; }, [recSec]);
+
+  if (!chat) return null;
+  const title = chatTitle(chat);
+  const isBlocked = isDm && other ? s.blocked.includes(other.id) : false;
+  const wallpaper = WALLPAPERS.find((w) => w.id === s.prefs.wallpaper);
+
+  const send = () => {
+    const text = input.trim();
+    if (!text || isBlocked) return;
+    sendMessage(chat.id, { kind: "text", text });
+    setInput("");
+    setEmojiOpen(false);
+  };
+
+  const startRec = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const rec = new MediaRecorder(stream);
+      recChunks.current = [];
+      rec.ondataavailable = (e) => { if (e.data.size) recChunks.current.push(e.data); };
+      rec.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(recChunks.current, { type: "audio/webm" });
+        const reader = new FileReader();
+        reader.onload = () => sendMessage(chat.id, { kind: "audio", media: String(reader.result), durationSec: recSecRef.current });
+        reader.readAsDataURL(blob);
+      };
+      rec.start(250);
+      recRef.current = rec;
+      setRecording(true);
+      setRecSec(0);
+    } catch { toast("No se pudo acceder al micrófono"); }
+  };
+
+  const stopRec = (sendIt: boolean) => {
+    const rec = recRef.current;
+    if (!rec) return;
+    if (!sendIt) rec.onstop = () => { rec.stream.getTracks().forEach((t) => t.stop()); };
+    rec.stop();
+    recRef.current = null;
+    setRecording(false);
+  };
+
+  useEffect(() => {
+    if (!recording) return;
+    const iv = window.setInterval(() => setRecSec((x) => x + 1), 1000);
+    return () => window.clearInterval(iv);
+  }, [recording]);
+
+  const sendMediaFile = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const uri = String(reader.result);
+      if (file.type.startsWith("video")) sendMessage(chat.id, { kind: "video", media: uri });
+      else if (file.type.startsWith("image")) sendMessage(chat.id, { kind: "image", media: uri });
+      else sendMessage(chat.id, { kind: "file", file: { name: file.name, size: fileSizeStr(file.size), mime: file.type }, media: uri });
+    };
+    reader.readAsDataURL(file);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col bg-[var(--bg)] lg:left-auto lg:w-[460px] xl:w-[520px] lg:shadow-2xl lg:border-l lg:border-line">
+      {/* Encabezado */}
+      <div className="glass border-b border-line flex items-center gap-1 px-2 pt-[max(env(safe-area-inset-top),10px)] pb-2 z-10">
+        <IconButton name="left" onClick={() => openChat(null)} label="Volver" />
+        <button onClick={() => setInfoOpen(true)} className="flex items-center gap-2.5 flex-1 min-w-0 text-left" aria-label="Ver información del contacto">
+          {isDm
+            ? <Avatar name={title} grad={other?.grad ?? ["#8b5cf6", "#ec4899"]} photo={other?.photo} size={38} />
+            : <GroupAvatar name={title} grad={["#8b5cf6", "#22d3ee"]} size={38} />}
+          <div className="min-w-0">
+            <p className="font-semibold text-sm truncate">{title}</p>
+            {isDm && typingChatId === chat.id ? (
+              <p className="text-[11px] font-semibold truncate" style={{ color: "var(--accent)" }}>escribiendo…</p>
+            ) : (
+              <p className="text-[11px] text-dim truncate">
+                {isDm
+                  ? other?.online ? "En línea" : `Visto ${other?.lastSeenMin ? timeAgo(Date.now() - other.lastSeenMin * 60000) : "hace un rato"}`
+                  : `${chat.members.length + 1} participantes`}
+              </p>
+            )}
+          </div>
+        </button>
+        <IconButton name="phone" onClick={() => setCall({ peerId: chat.id, peerKind: chat.type === "group" ? "group" : "contact", kind: "audio", direction: "out", phase: "outgoing", startedAt: Date.now() })} label="Llamada" />
+        <IconButton name="video" onClick={() => setCall({ peerId: chat.id, peerKind: chat.type === "group" ? "group" : "contact", kind: "video", direction: "out", phase: "outgoing", startedAt: Date.now(), participants: chat.type === "group" ? chat.members : undefined })} label="Videollamada" />
+        <IconButton name="more" onClick={() => setInfoOpen(true)} label="Más" />
+      </div>
+
+      {/* Mensajes */}
+      <div className="flex-1 overflow-y-auto px-3 py-3 space-y-1"
+        style={wallpaper && wallpaper.css !== "none" ? { backgroundImage: wallpaper.css, backgroundSize: wallpaper.id === "diagonal" ? undefined : "22px 22px" } : undefined}>
+        {isBlocked && (
+          <div className="flex justify-center py-2">
+            <div className="bg-rose-500/10 border border-rose-500/30 rounded-2xl px-4 py-2.5 text-center max-w-[85%]">
+              <p className="text-xs text-rose-300 font-semibold">Bloqueaste a {title}. No puede enviarte mensajes.</p>
+              <button onClick={() => other && unblockContact(other.id)} className="text-xs font-bold mt-1 underline" style={{ color: "var(--accent)" }}>Desbloquear</button>
+            </div>
+          </div>
+        )}
+        {chat.messages.map((m, i) => {
+          const prev = chat.messages[i - 1];
+          const showDay = !prev || dayLabel(prev.time) !== dayLabel(m.time);
+          return (
+            <React.Fragment key={m.id}>
+              {showDay && (
+                <div className="flex justify-center py-2">
+                  <span className="text-[11px] text-dim bg-white/5 rounded-full px-3 py-1">{dayLabel(m.time)}</span>
+                </div>
+              )}
+              <MessageBubble msg={m} chat={chat} onOpenLightbox={setLightbox} onLongPress={setMenuMsg} />
+            </React.Fragment>
+          );
+        })}
+        {isDm && typingChatId === chat.id && !isBlocked && (
+          <div className="fadeup flex justify-start py-1">
+            <div className="bg-surface border border-line rounded-2xl rounded-bl-md px-4 py-3 flex items-center gap-1.5">
+              {[0, 1, 2].map((i) => (
+                <span key={i} className="typing-dot w-2 h-2 rounded-full" style={{ background: "var(--accent)", animationDelay: `${i * 0.18}s` }} />
+              ))}
+            </div>
+          </div>
+        )}
+        <div ref={bottomRef} />
+      </div>
+
+      {/* Selector de emojis */}
+      {emojiOpen && (
+        <div className="glass border-t border-line px-3 py-2 flex flex-wrap gap-1">
+          {["😀", "😂", "🥲", "😍", "🤯", "😎", "👍", "🔥", "❤️", "🙏", "🎉", "😢", "🤝", "🙌", "💪", "⭐"].map((e) => (
+            <button key={e} onClick={() => setInput((v) => v + e)} className="w-10 h-10 rounded-full text-xl hover:bg-white/10 active:scale-90 transition">{e}</button>
+          ))}
+        </div>
+      )}
+
+      {/* Barra de entrada */}
+      <div className="glass border-t border-line px-2 pt-2 pb-[max(env(safe-area-inset-bottom),10px)]">
+        {recording ? (
+          <div className="flex items-center gap-2 bg-surface2 rounded-3xl px-4 py-3">
+            <span className="w-3 h-3 rounded-full bg-red-500 animate-pulse" />
+            <span className="text-sm font-semibold tabular-nums">{fmtClock(recSec)}</span>
+            <div className="flex-1 flex items-end gap-[3px] h-6 overflow-hidden">
+              {Array.from({ length: 28 }).map((_, i) => (
+                <span key={i} className="w-[3px] rounded-full" style={{ background: "var(--accent)", height: `${6 + Math.abs(Math.sin((i + recSec) * 1.3)) * 18}px` }} />
+              ))}
+            </div>
+            <IconButton name="trash" onClick={() => stopRec(false)} label="Cancelar" />
+            <button onClick={() => stopRec(true)} className="grad w-11 h-11 rounded-full grid place-items-center text-white" aria-label="Enviar nota de voz">
+              <Icon name="send" size={18} />
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-end gap-1.5">
+            <IconButton name="clip" onClick={() => setAttachOpen(true)} label="Adjuntar" />
+            <div className="flex-1 bg-surface border border-line rounded-3xl px-4 flex items-end">
+              <textarea
+                value={input} onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
+                rows={1}
+                placeholder="Escribe un mensaje"
+                className="flex-1 bg-transparent outline-none py-3 text-sm resize-none max-h-28 placeholder:text-dim"
+              />
+              <IconButton name="smile" onClick={() => setEmojiOpen((v) => !v)} label="Emojis" />
+            </div>
+            {input.trim()
+              ? <button onClick={send} disabled={isBlocked} className="grad w-11 h-11 rounded-full grid place-items-center text-white shrink-0 active:scale-90 transition disabled:opacity-40" aria-label="Enviar"><Icon name="send" size={18} /></button>
+              : <button onClick={startRec} disabled={isBlocked} className="grad w-11 h-11 rounded-full grid place-items-center text-white shrink-0 active:scale-90 transition disabled:opacity-40" aria-label="Nota de voz"><Icon name="mic" size={18} /></button>}
+          </div>
+        )}
+      </div>
+
+      <AttachmentSheet open={attachOpen} onClose={() => setAttachOpen(false)} chatId={chat.id} onOpenLocation={() => { setAttachOpen(false); setLocOpen(true); }} />
+      <LocationSheet open={locOpen} onClose={() => setLocOpen(false)} chatId={chat.id} />
+
+      {/* Información del contacto o del grupo (al tocar el nombre) */}
+      {infoOpen && isDm && other && <ContactInfo contactId={other.id} onClose={() => setInfoOpen(false)} />}
+      {infoOpen && !isDm && <GroupInfo chatId={chat.id} onClose={() => setInfoOpen(false)} />}
+
+      {/* Visor de medios */}
+      {lightbox && (
+        <div className="fixed inset-0 z-[75] bg-black/95 flex flex-col" onClick={() => setLightbox(null)}>
+          <div className="flex items-center justify-between p-3 pt-[max(env(safe-area-inset-top),12px)]">
+            <span className="text-white/80 text-sm">{lightbox.kind === "video" ? "Video" : "Foto"}</span>
+            <IconButton name="x" onClick={() => setLightbox(null)} className="text-white" label="Cerrar" />
+          </div>
+          <div className="flex-1 grid place-items-center p-4" onClick={(e) => e.stopPropagation()}>
+            {lightbox.kind === "video"
+              ? <video src={lightbox.media} controls autoPlay className="max-w-full max-h-full rounded-2xl" />
+              : <img src={lightbox.media} alt="Adjunto" className="max-w-full max-h-full rounded-2xl" />}
+          </div>
+          <div className="p-4" />
+        </div>
+      )}
+
+      {/* Reacciones y acciones */}
+      {menuMsg && (
+        <div className="fixed inset-0 z-[75] bg-black/50 flex items-end justify-center pb-40" onClick={() => setMenuMsg(null)}>
+          <div className="popin w-full max-w-sm mx-4 bg-surface border border-line rounded-3xl overflow-hidden" onClick={(e) => e.stopPropagation()}>
+            <div className="flex gap-1 justify-center mt-3 mx-3">
+              {["👍", "❤️", "😂", "😮", "😢", "🎉"].map((e) => (
+                <button key={e} onClick={() => { reactMsg(chat.id, menuMsg.id, e); setMenuMsg(null); }}
+                  className="w-11 h-11 rounded-full text-2xl hover:bg-white/10 active:scale-90 transition">{e}</button>
+              ))}
+            </div>
+            <div className="p-3">
+              <button onClick={() => { starMsg(chat.id, menuMsg); setMenuMsg(null); }}
+                className="w-full flex items-center gap-3 p-3 rounded-2xl hover:bg-white/5 text-left">
+                <Icon name="star" size={17} className="text-dim" />
+                <span className="text-sm font-medium">Destacar mensaje</span>
+              </button>
+              <button onClick={() => { if (menuMsg.text) { navigator.clipboard?.writeText(menuMsg.text).catch(() => {}); toast("Texto copiado"); } setMenuMsg(null); }}
+                className="w-full flex items-center gap-3 p-3 rounded-2xl hover:bg-white/5 text-left">
+                <Icon name="copy" size={17} className="text-dim" />
+                <span className="text-sm font-medium">Copiar texto</span>
+              </button>
+              {chat.type === "dm" && other && !s.blocked.includes(other.id) && (
+                <button onClick={() => { blockContact(other.id); setMenuMsg(null); }}
+                  className="w-full flex items-center gap-3 p-3 rounded-2xl hover:bg-rose-500/5 text-left">
+                  <Icon name="ban" size={17} className="text-rose-400" />
+                  <span className="text-sm font-medium text-rose-400">Bloquear a {other.name.split(" ")[0]}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StatusTicks({ msg }: { msg: Message }) {
+  if (msg.from !== "me") return null;
+  return <Icon name="checkCheck" size={13} className={msg.status === "read" ? "text-sky-400 shrink-0" : "opacity-70 shrink-0"} />;
+}
+
+function MessageBubble({ msg, chat, onOpenLightbox, onLongPress }: {
+  msg: Message; chat: Chat;
+  onOpenLightbox: (m: Message) => void;
+  onLongPress: (m: Message) => void;
+}) {
+  const { s, contactById, buyProduct, toast } = useStore();
+  const mine = msg.from === "me";
+  const author = contactById(msg.from);
+  const pressTimer = useRef<number | null>(null);
+
+  const startPress = () => { pressTimer.current = window.setTimeout(() => onLongPress(msg), 450); };
+  const endPress = () => { if (pressTimer.current) { window.clearTimeout(pressTimer.current); pressTimer.current = null; } };
+
+  if (msg.kind === "system") {
+    return (
+      <div className="flex justify-center py-1">
+        <span className="text-[11px] text-dim bg-white/5 rounded-full px-3 py-1 max-w-[80%] text-center">{msg.text}</span>
+      </div>
+    );
+  }
+
+  const mediaTime = (
+    <div className="flex items-center gap-1 justify-end mt-0.5">
+      <span className="text-[10px] opacity-70">{new Date(msg.time).toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" })}</span>
+      <StatusTicks msg={msg} />
+    </div>
+  );
+
+  let body: React.ReactNode = null;
+  switch (msg.kind) {
+    case "text": body = <p className="text-[14.5px] leading-snug whitespace-pre-wrap break-words">{msg.text}</p>; break;
+    case "image":
+      body = (
+        <>
+          <button onClick={() => onOpenLightbox(msg)} className="block">
+            <img src={msg.media} alt="Foto" className="rounded-xl max-h-64 object-cover" />
+          </button>
+          {mediaTime}
+        </>
+      );
+      break;
+    case "video":
+      body = (
+        <>
+          <video src={msg.media} controls className="rounded-xl max-h-64" onClick={(e) => e.stopPropagation()} />
+          {mediaTime}
+        </>
+      );
+      break;
+    case "audio":
+      body = (
+        <div className="min-w-[200px]">
+          <div className="flex items-center gap-2">
+            <span className="w-9 h-9 rounded-full grad grid place-items-center text-white shrink-0"><Icon name="play" size={16} fill /></span>
+            <div className="flex-1 flex items-end gap-[3px] h-7 overflow-hidden">
+              {Array.from({ length: 24 }).map((_, i) => (
+                <span key={i} className="w-[3px] rounded-full opacity-70" style={{ background: mine ? "#fff" : "var(--accent)", height: `${5 + Math.abs(Math.sin(i * 1.7)) * 20}px` }} />
+              ))}
+            </div>
+          </div>
+          <div className="flex items-center gap-2 mt-1">
+            <audio src={msg.media} controls className="h-8 w-full max-w-[210px]" />
+          </div>
+          {mediaTime}
+        </div>
+      );
+      break;
+    case "file":
+      body = (
+        <>
+          <div className="flex items-center gap-3 min-w-[200px]">
+            <span className="w-10 h-10 rounded-xl bg-white/10 grid place-items-center shrink-0"><Icon name="file" size={20} /></span>
+            <div className="min-w-0">
+              <p className="text-sm font-medium truncate max-w-[180px]">{msg.file?.name}</p>
+              <p className="text-[11px] opacity-70">{msg.file?.size}</p>
+            </div>
+          </div>
+          {mediaTime}
+        </>
+      );
+      break;
+    case "contact": {
+      const c = contactById(msg.contactRef ?? "");
+      body = (
+        <>
+          <div className="flex items-center gap-3 min-w-[190px]">
+            <Avatar name={c?.name ?? "?"} grad={c?.grad ?? ["#8b5cf6", "#ec4899"]} photo={c?.photo} size={40} />
+            <div>
+              <p className="text-sm font-semibold">{c?.name}</p>
+              <p className="text-[11px] opacity-70">{c?.handle}</p>
+            </div>
+          </div>
+          {mediaTime}
+        </>
+      );
+      break;
+    }
+    case "location": {
+      const live = msg.loc?.live;
+      const remaining = live ? Math.max(0, live.minutes - Math.floor((Date.now() - live.startedAt) / 60000)) : 0;
+      body = (
+        <div className="w-[230px]">
+          <MapPreview lat={msg.loc?.lat ?? 19.43} lng={msg.loc?.lng ?? -99.13} live={!!live && remaining > 0} />
+          <div className="flex items-center justify-between mt-1.5">
+            <p className="text-[11px] opacity-75 truncate">{msg.loc?.label}</p>
+            {live && remaining > 0 && (
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full text-white shrink-0 ml-2" style={{ background: "rgba(0,0,0,0.35)" }}>
+                {remaining} min restantes
+              </span>
+            )}
+          </div>
+          {mediaTime}
+        </div>
+      );
+      break;
+    }
+    case "link":
+      body = (
+        <>
+          <a href={msg.link?.url} target="_blank" rel="noreferrer" className="block w-[230px] rounded-xl overflow-hidden border border-white/20" onClick={(e) => e.stopPropagation()}>
+            <div className="h-1.5" style={{ background: gradCss(["#8b5cf6", "#22d3ee"]) }} />
+            <div className="p-3 bg-black/20">
+              <p className="text-[10px] opacity-70 truncate">{msg.link?.url}</p>
+              <p className="text-sm font-semibold mt-0.5">{msg.link?.title}</p>
+              <p className="text-[11px] opacity-70 mt-0.5 line-clamp-2">{msg.link?.desc}</p>
+            </div>
+          </a>
+          {mediaTime}
+        </>
+      );
+      break;
+    case "product":
+      body = (
+        <div className="w-[230px] rounded-2xl overflow-hidden bg-black/25">
+          <img src={msg.product?.image} alt={msg.product?.title} className="h-28 w-full object-cover" />
+          <div className="p-2.5">
+            <p className="text-sm font-semibold leading-tight">{msg.product?.title}</p>
+            <p className="text-base font-bold mt-0.5">{money(msg.product?.price ?? 0)}</p>
+            <button
+              onClick={(e) => { e.stopPropagation(); buyProduct("ch-store", msg.product?.id ?? ""); }}
+              className="bg-white text-black text-xs font-bold rounded-xl px-3 py-1.5 mt-2 w-full active:scale-95 transition">
+              Comprar ahora
+            </button>
+            {mediaTime}
+          </div>
+        </div>
+      );
+      break;
+    default: body = null;
+  }
+
+  return (
+    <div className={`flex ${mine ? "justify-end" : "justify-start"}`}>
+      <div
+        className="relative max-w-[80%]"
+        onTouchStart={startPress}
+        onTouchEnd={endPress}
+        onMouseLeave={endPress}
+        onDoubleClick={() => onLongPress(msg)}
+      >
+        {msg.reaction && (
+          <div className={`absolute -bottom-3 ${mine ? "right-2" : "left-2"} z-10 bg-surface border border-line rounded-full px-1.5 text-sm leading-5`}>
+            {msg.reaction}
+          </div>
+        )}
+        <div
+          className={`px-3 py-2 ${chatStyleClass(s.prefs.chatStyle)} ${mine ? "rounded-br-md" : "bg-surface2 rounded-bl-md"} ${msg.kind === "image" || msg.kind === "video" ? "p-1.5" : ""}`}
+          style={mine ? { background: "var(--bubble-me)", color: "var(--bubble-text)", fontWeight: "var(--bubble-bold)" as any } : undefined}
+        >
+          {chat.type === "group" && !mine && (
+            <p className="text-[11px] font-bold mb-0.5" style={{ color: mine ? "#fff" : "var(--accent)" }}>{author?.name?.split(" ")[0] ?? "Miembro"}</p>
+          )}
+          {body}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============ Hoja de adjuntos ============
+function AttachmentSheet({ open, onClose, chatId, onOpenLocation }: {
+  open: boolean; onClose: () => void; chatId: ID; onOpenLocation: () => void;
+}) {
+  const { sendMessage, openCamera, toast } = useStore();
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const mediaRef = useRef<HTMLInputElement | null>(null);
+
+  const onFiles = (e: React.ChangeEvent<HTMLInputElement>, kind: "media" | "file") => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const uri = String(reader.result);
+      if (kind === "media") {
+        sendMessage(chatId, file.type.startsWith("video") ? { kind: "video", media: uri } : { kind: "image", media: uri });
+      } else {
+        sendMessage(chatId, { kind: "file", file: { name: file.name, size: fileSizeStr(file.size), mime: file.type }, media: uri.startsWith("data:image") || uri.startsWith("data:video") ? uri : undefined });
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = "";
+    onClose();
+  };
+
+  const options = [
+    { icon: "image", label: "Galería", color: "#8b5cf6", fn: () => mediaRef.current?.click() },
+    { icon: "camera", label: "Cámara", color: "#ec4899", fn: () => { onClose(); openCamera({ mode: "photo", allowSwitch: true, onCapture: (r) => { if (r.kind === "image") sendMessage(chatId, { kind: "image", media: r.src }); else sendMessage(chatId, { kind: "video", media: r.src, durationSec: r.durationSec }); } }); } },
+    { icon: "file", label: "Archivo", color: "#22d3ee", fn: () => fileRef.current?.click() },
+    { icon: "pin", label: "Ubicación", color: "#22c55e", fn: () => { onClose(); onOpenLocation(); } },
+    { icon: "user", label: "Contacto", color: "#f97316", fn: () => {
+      onClose();
+      const c = { id: "mat", name: "Mateo Torres", handle: "@mateot" };
+      sendMessage(chatId, { kind: "contact", contactRef: c.id });
+      toast("Contacto compartido");
+    } },
+    { icon: "link", label: "Enlace", color: "#6366f1", fn: () => {
+      onClose();
+      sendMessage(chatId, { kind: "link", link: { url: "https://heyu.social/explorar", title: "Explorar Hey U!", desc: "Contenido recomendado para ti hoy" } });
+    } },
+  ];
+
+  return (
+    <>
+      <input ref={fileRef} type="file" className="hidden" onChange={(e) => onFiles(e, "file")} />
+      <input ref={mediaRef} type="file" accept="image/*,video/*" className="hidden" onChange={(e) => onFiles(e, "media")} />
+      <Sheet open={open} onClose={onClose} title="Adjuntar">
+        <div className="grid grid-cols-3 gap-3">
+          {options.map((o) => (
+            <button key={o.label} onClick={o.fn} className="flex flex-col items-center gap-2 p-3 rounded-2xl hover:bg-white/5 active:scale-95 transition">
+              <span className="w-14 h-14 rounded-full grid place-items-center text-white" style={{ background: o.color }}>
+                <Icon name={o.icon} size={24} />
+              </span>
+              <span className="text-xs font-medium">{o.label}</span>
+            </button>
+          ))}
+        </div>
+      </Sheet>
+    </>
+  );
+}
+
+// ============ Hoja de ubicación ============
+function LocationSheet({ open, onClose, chatId }: { open: boolean; onClose: () => void; chatId: ID }) {
+  const { sendMessage, toast } = useStore();
+  const [opt, setOpt] = useState<"now" | 30 | 60 | 480>("now");
+  const [coords, setCoords] = useState<{ lat: number; lng: number; real: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setBusy(true);
+    if (typeof navigator !== "undefined" && navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => { setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude, real: true }); setBusy(false); },
+        () => { setCoords({ lat: 19.4326, lng: -99.1332, real: false }); setBusy(false); },
+        { timeout: 4000 },
+      );
+    } else { setCoords({ lat: 19.4326, lng: -99.1332, real: false }); setBusy(false); }
+  }, [open]);
+
+  const share = () => {
+    if (!coords) return;
+    const live = opt !== "now" ? { minutes: opt as number, startedAt: Date.now() } : undefined;
+    sendMessage(chatId, {
+      kind: "location",
+      loc: { label: live ? `Ubicación en vivo (${opt} min)` : "Ubicación actual", lat: coords.lat, lng: coords.lng, live },
+    });
+    toast(live ? "Ubicación en vivo compartida" : "Ubicación compartida");
+    onClose();
+  };
+
+  return (
+    <Sheet open={open} onClose={onClose} title="Compartir ubicación">
+      <div className="rounded-2xl overflow-hidden border border-line">
+        <MapPreview lat={coords?.lat ?? 19.43} lng={coords?.lng ?? -99.13} />
+      </div>
+      <p className="text-xs text-dim mt-2 mb-4">
+        {busy ? "Obteniendo tu posición..." : coords?.real
+          ? `Tu ubicación: ${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}`
+          : "Ubicación aproximada (permiso de ubicación no concedido)"}
+      </p>
+      <div className="space-y-2">
+        {([
+          { v: "now", icon: "pin", title: "Ubicación actual", desc: "Se comparte una sola vez" },
+          { v: 30, icon: "radio", title: "En vivo por 30 minutos", desc: "Tu ubicación se actualiza en tiempo real" },
+          { v: 60, icon: "radio", title: "En vivo por 1 hora", desc: "Tus contactos ven tu recorrido" },
+          { v: 480, icon: "radio", title: "En vivo por 8 horas", desc: "Ideal para viajes y salidas largas" },
+        ] as const).map((o) => (
+          <button key={String(o.v)} onClick={() => setOpt(o.v as any)}
+            className={`w-full flex items-center gap-3 p-3.5 rounded-2xl border transition text-left ${String(opt) === String(o.v) ? "border-white/40 bg-white/5" : "border-line bg-surface2 hover:bg-white/5"}`}>
+            <span className="w-10 h-10 rounded-full grid place-items-center shrink-0 text-white" style={{ background: "var(--accent)" }}>
+              <Icon name={o.icon} size={18} />
+            </span>
+            <span className="flex-1">
+              <span className="block text-sm font-semibold">{o.title}</span>
+              <span className="block text-xs text-dim">{o.desc}</span>
+            </span>
+            {String(opt) === String(o.v) && <Icon name="check" size={18} />}
+          </button>
+        ))}
+      </div>
+      <button onClick={share} disabled={busy} className="grad w-full text-white font-semibold rounded-2xl py-3.5 mt-4 disabled:opacity-40">
+        Compartir ubicación
+      </button>
+    </Sheet>
+  );
+}
