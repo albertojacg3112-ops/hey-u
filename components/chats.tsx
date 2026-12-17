@@ -5,9 +5,10 @@ import { useStore } from "./store";
 import type { Chat, Contact, ID, Message } from "./types";
 import { Avatar, EmptyState, GroupAvatar, IconButton, MapPreview, Modal, Sheet, useEscape } from "./ui";
 import { Icon, HeyUBubble } from "./icons";
-import { APP_URL, dayLabel, fmtClock, fmtDayTime, fileSizeStr, gradCss, money, timeAgo } from "./data";
+import { dayLabel, fmtClock, fmtDayTime, fileSizeStr, gradCss, money, timeAgo } from "./data";
 import { WALLPAPERS, chatStyleClass } from "./theme";
 import { ContactInfo, GroupInfo } from "./contact-info";
+import { InviteModal, inviteText, smsHref } from "./invite";
 
 function lastTime(chat: Chat): number {
   return chat.messages[chat.messages.length - 1]?.time ?? 0;
@@ -19,6 +20,7 @@ export function ChatList() {
   const [query, setQuery] = useState("");
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [groupOpen, setGroupOpen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -105,8 +107,9 @@ export function ChatList() {
         </button>
       </div>
 
-      <NewChatSheet open={newChatOpen} onClose={() => setNewChatOpen(false)} onOpenGroup={() => { setNewChatOpen(false); setGroupOpen(true); }} />
+      <NewChatSheet open={newChatOpen} onClose={() => setNewChatOpen(false)} onOpenGroup={() => { setNewChatOpen(false); setGroupOpen(true); }} onOpenInvite={() => { setNewChatOpen(false); setInviteOpen(true); }} />
       <GroupCreator open={groupOpen} onClose={() => setGroupOpen(false)} />
+      <InviteModal open={inviteOpen} onClose={() => setInviteOpen(false)} />
     </div>
   );
 }
@@ -132,17 +135,23 @@ function PreviewText({ chat }: { chat: Chat }) {
 }
 
 // ============ Seleccionar contacto para nuevo chat ============
-function NewChatSheet({ open, onClose, onOpenGroup }: { open: boolean; onClose: () => void; onOpenGroup: () => void }) {
+function NewChatSheet({ open, onClose, onOpenGroup, onOpenInvite }: { open: boolean; onClose: () => void; onOpenGroup: () => void; onOpenInvite: () => void }) {
   const { s, toast } = useStore();
   const contacts = s.contacts.filter((c) => c.distanceKm === undefined || c.matched);
   const withoutApp = contacts.filter((c) => !c.onHeyU);
   const invite = (c: Contact) => {
-    const body = encodeURIComponent(`¡Hola ${c.name.split(" ")[0]}! Únete a mí en Hey U!, la app para chatear, llamar y compartir. Descárgala aquí: ${APP_URL}`);
-    try { window.open(`sms:${(c.phone ?? "").replace(/\s/g, "")}?&body=${body}`, "_self"); } catch { /* no soportado */ }
+    try { window.open(smsHref(c.phone ?? "", inviteText(c.name.split(" ")[0])), "_self"); } catch { /* no soportado */ }
     toast(`Invitación por SMS lista para ${c.name.split(" ")[0]}`);
   };
   return (
     <Sheet open={open} onClose={onClose} title="Nuevo chat">
+      <button onClick={onOpenInvite} className="w-full flex items-center gap-3 p-3 rounded-2xl hover:bg-white/5 text-left">
+        <span className="w-11 h-11 rounded-full grid place-items-center text-white shrink-0" style={{ background: "var(--accent)" }}><Icon name="share" size={20} /></span>
+        <span className="min-w-0">
+          <span className="block font-semibold">Invitar amigos a Hey U!</span>
+          <span className="block text-xs text-dim">Lee tu agenda y mándales el enlace por SMS o WhatsApp</span>
+        </span>
+      </button>
       <button onClick={onOpenGroup} className="w-full flex items-center gap-3 p-3 rounded-2xl hover:bg-white/5 text-left">
         <span className="w-11 h-11 rounded-full grad grid place-items-center text-white"><Icon name="users" size={20} /></span>
         <span className="font-semibold">Crear un grupo nuevo</span>

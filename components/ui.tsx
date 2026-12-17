@@ -76,7 +76,7 @@ export function Modal({ open, onClose, children, title, width = 400 }: {
     <div className="fixed inset-0 z-[70] grid place-items-center p-4 bg-black/60" onClick={onClose}>
       <div
         className="popin w-full rounded-3xl bg-surface border border-line shadow-2xl max-h-[85dvh] flex flex-col"
-        style={{ maxWidth: width }}
+        style={{ maxWidth: `min(${width}px, calc(100dvw - 2rem))` }}
         onClick={(e) => e.stopPropagation()}
       >
         {title && (

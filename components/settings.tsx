@@ -9,6 +9,7 @@ import { ACCENTS, APP_URL, TONES } from "./data";
 import { APP_ICONS, BUBBLES, THEMES, TEXT_COLORS, WALLPAPERS, iconFileFor, playTone } from "./theme";
 import { openLegal } from "./legal";
 import { LinkDevicesCard, setWebLinked } from "./link";
+import { InviteModal } from "./invite";
 import type { Contact } from "./types";
 
 type Screen =
@@ -389,11 +390,12 @@ function Bloqueados() {
 
 // ============ Listas (personas y grupos) ============
 function Listas() {
-  const { s, blockContact, unblockContact, setPref, openChat, openChatId, chatOfContact, setSettingsOpen, toast } = useStore();
+  const { s, blockContact, unblockContact, setPref, openChat, openChatId, chatOfContact, setSettingsOpen } = useStore();
   const people = s.contacts.filter((c) => c.distanceKm === undefined || c.matched);
   const groups = s.chats.filter((c) => c.type === "group");
   const isFriend = (id: string) => s.prefs.closeFriends.includes(id);
   const [tab, setTab] = useState<"personas" | "grupos">("personas");
+  const [inviteOpen, setInviteOpen] = useState(false);
   return (
     <>
       <div className="flex gap-2 mt-4">
@@ -423,11 +425,8 @@ function Listas() {
                 } />
             );
           })}
-          <SRow icon="share" title="Invitar amigos" desc="Envía el enlace de descarga a quien no tenga la app"
-            onClick={() => {
-              try { navigator.clipboard?.writeText(`¡Únete a Hey U! ${APP_URL}`); } catch { /* sin portapapeles */ }
-              toast("Enlace de invitación copiado");
-            }} />
+          <SRow icon="share" title="Invitar amigos" desc="Elige contactos de tu agenda y mándales el enlace por SMS o WhatsApp"
+            onClick={() => setInviteOpen(true)} />
         </SGroup>
       )}
 
@@ -440,6 +439,7 @@ function Listas() {
         </SGroup>
       )}
       <p className="text-[11px] text-dim mt-3 px-1">Consejo: las estrellas marcan a tus mejores amigos (lista de amigos cercanos para estados).</p>
+      <InviteModal open={inviteOpen} onClose={() => setInviteOpen(false)} />
     </>
   );
 }

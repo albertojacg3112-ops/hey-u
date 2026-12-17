@@ -56,6 +56,7 @@ interface StoreCtx {
   acceptTerms: () => void;
   blockContact: (id: ID) => void;
   unblockContact: (id: ID) => void;
+  addImportedContacts: (list: { name: string; phone: string }[]) => number;
   addEvent: (ev: { title: string; date: string; time: string; place: string; invited: ID[] }) => ID;
   deleteEvent: (id: ID) => void;
   toggleGoing: (id: ID) => void;
@@ -470,6 +471,36 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     toast("Contacto desbloqueado");
   }, [toast]);
 
+  // Guarda contactos reales importados de la agenda del teléfono (sin duplicar)
+  const addImportedContacts = useCallback((list: { name: string; phone: string }[]) => {
+    const norm = (p: string) => (p || "").replace(/\D/g, "");
+    const grads: [string, string][] = [
+      ["#8b5cf6", "#22d3ee"], ["#f97316", "#facc15"], ["#22c55e", "#3b82f6"],
+      ["#ec4899", "#8b5cf6"], ["#3b82f6", "#22d3ee"], ["#f43f5e", "#f97316"],
+    ];
+    const existing = new Set((s?.contacts ?? []).map((c) => norm(c.phone ?? c.handle)));
+    const fresh: Contact[] = [];
+    for (const item of list) {
+      const phone = (item.phone || "").trim();
+      const key = norm(phone);
+      if (key.length < 7 || existing.has(key)) continue;
+      existing.add(key);
+      fresh.push({
+        id: "imp-" + key,
+        name: (item.name || "").trim() || phone,
+        handle: "@" + key.slice(-8),
+        phone,
+        grad: grads[fresh.length % grads.length],
+        bio: "Invitado a Hey U!",
+        onHeyU: false,
+      });
+    }
+    if (fresh.length > 0) {
+      patchS((prev) => ({ ...prev, contacts: [...fresh, ...prev.contacts] }));
+    }
+    return fresh.length;
+  }, [s, patchS]);
+
   const addEvent = useCallback((ev: { title: string; date: string; time: string; place: string; invited: ID[] }) => {
     const id = uid("ev-");
     const full: EventItem = { id, ...ev, going: [], createdBy: "me" };
@@ -559,7 +590,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     installPrompt: null, setInstallPrompt: () => {},
     deferredInstall, askInstall,
     register, finishOnboarding, updateMe, setAccent, setPref, setPermission, changeNumber, acceptTerms,
-    blockContact, unblockContact, addEvent, deleteEvent, toggleGoing,
+    blockContact, unblockContact, addImportedContacts, addEvent, deleteEvent, toggleGoing,
     removeDevice, toggleConnectedApp, regenApiKey, starMsg, unstarMsg, setParental,
     contactById, chatTitle, chatOfContact,
     sendMessage, markRead, reactMsg, deleteMsg,
@@ -571,7 +602,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [
     s, now, tab, openChatId, openChannelId, call, storyView, typingChatId, camera, profileOpen, settingsOpen,
     toasts, toast, deferredInstall, askInstall, register, finishOnboarding, updateMe, setAccent, setPref,
-    setPermission, changeNumber, acceptTerms, blockContact, unblockContact, addEvent, deleteEvent, toggleGoing,
+    setPermission, changeNumber, acceptTerms, blockContact, unblockContact, addImportedContacts, addEvent, deleteEvent, toggleGoing,
     removeDevice, toggleConnectedApp, regenApiKey, starMsg, unstarMsg, setParental,
     contactById, chatTitle, chatOfContact, sendMessage, markRead, reactMsg, deleteMsg,
     createGroup, createChannel, toggleJoinChannel, buyProduct, publishPost, likePost,
