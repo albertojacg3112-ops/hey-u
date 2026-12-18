@@ -28,13 +28,22 @@ let _db: Firestore | null = null;
 export function fb(): { auth: Auth; db: Firestore } | null {
   if (!fbConfigured || typeof window === "undefined") return null;
   if (!_auth) {
-    const app = getApps().length ? getApp() : initializeApp(FIREBASE_CONFIG);
-    _auth = getAuth(app);
-    _db = getFirestore(app);
-    if (USE_EMULATOR) {
-      // Laboratorio local: usa los emuladores de Firebase (no toca la nube real)
-      connectAuthEmulator(_auth, "http://localhost:9099");
-      connectFirestoreEmulator(_db, "localhost", 8080);
+    try {
+      const app = getApps().length ? getApp() : initializeApp(FIREBASE_CONFIG);
+      _auth = getAuth(app);
+      _db = getFirestore(app);
+      if (USE_EMULATOR) {
+        // Laboratorio local: usa los emuladores de Firebase (no toca la nube real)
+        connectAuthEmulator(_auth, "http://localhost:9099");
+        connectFirestoreEmulator(_db, "localhost", 8080);
+      }
+    } catch {
+      // Si la nube no puede iniciar en este dispositivo (almacenamiento dañado,
+      // navegador muy viejo, IndexedDB bloqueado...), la app NO se cae:
+      // sigue abriendo en modo invitado y la nube se reintentará luego.
+      _auth = null;
+      _db = null;
+      return null;
     }
   }
   return { auth: _auth!, db: _db! };
@@ -107,11 +116,17 @@ export interface UserProfile {
 
 // ---------- Autenticación ----------
 export function onAuth(cb: (user: { uid: string; email?: string; phone?: string } | null) => void): () => void {
-  const f = fb();
-  if (!f) { cb(null); return () => {}; }
-  return onAuthStateChanged(f.auth, (u) => {
-    cb(u ? { uid: u.uid, email: u.email ?? undefined, phone: u.phoneNumber ?? undefined } : null);
-  });
+  try {
+    const f = fb();
+    if (!f) { cb(null); return () => {}; }
+    return onAuthStateChanged(f.auth, (u) => {
+      cb(u ? { uid: u.uid, email: u.email ?? undefined, phone: u.phoneNumber ?? undefined } : null);
+    });
+  } catch {
+    // Nunca dejar que un error de la nube tire la app completa al arrancar.
+    cb(null);
+    return () => {};
+  }
 }
 
 export function currentAuthUid(): string | null {
