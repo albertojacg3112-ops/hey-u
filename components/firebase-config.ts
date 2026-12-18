@@ -7,12 +7,12 @@
 // ============================================================
 
 export const FIREBASE_CONFIG = {
-  apiKey: "",            // "AIzaSyBXrYtp-9wIyXe5oJ9dJmCBffEvEznLdf8"
-  authDomain: "",        // "hey-u-91cf3.firebaseapp.com"
-  projectId: "",         // "hey-u-91cf3"
-  storageBucket: "",     // "hey-u-91cf3.firebasestorage.app"
-  messagingSenderId: "", // "81984992272"
-  appId: "",             // "1:81984992272:web:8ef23ff939f548e2e1c695"
+  apiKey: "AIzaSyBXrYtp-9wIyXe5oJ9dJmCBffEvEznLdf8",           
+  authDomain: "hey-u-91cf3.firebaseapp.com",
+  projectId: "hey-u-91cf3",
+  storageBucket: "hey-u-91cf3.firebasestorage.app",
+  messagingSenderId: "81984992272",
+  appId: "1:81984992272:web:8ef23ff939f548e2e1c695",
 };
 
 // ¿Activar registro por teléfono con SMS real?
