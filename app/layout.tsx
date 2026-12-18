@@ -15,7 +15,7 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "Hey U! — La red social que lo tiene todo",
   description:
-    "Chats, novedades, llamadas de voz y video, canales de ventas y videos, ubicación en vivo y más. Todo en una sola app.",
+    "Chats reales en tiempo real, historias de 24 horas, feed con fotos, canales e invitaciones a tus amigos. Todo en una sola app con tu cuenta.",
   manifest: "/manifest.json",
   appleWebApp: {
     capable: true,

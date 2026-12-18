@@ -20,7 +20,7 @@ export interface Message {
   from: ID | "me";
   kind: MessageKind;
   text?: string;
-  media?: string;          // data URI o ruta estática
+  media?: string;          // data URI comprimida
   durationSec?: number;    // notas de voz / videos
   file?: FileData;
   contactRef?: ID;
@@ -28,6 +28,7 @@ export interface Message {
   link?: LinkData;
   product?: ProductSnap;
   time: number;
+  expiresAt?: number;      // mensajes temporales
   status?: "sent" | "delivered" | "read";
   reaction?: string;
 }
@@ -41,6 +42,9 @@ export interface Chat {
   unread: number;
   pinned?: boolean;
   muted?: boolean;
+  lastTime?: number;       // sincronizado con la nube
+  lastText?: string;
+  lastFrom?: ID;
 }
 
 export interface StoryItem {
@@ -50,6 +54,7 @@ export interface StoryItem {
   text?: string;
   bg?: string;
   time: number;
+  seen?: boolean;
 }
 
 // Publicidad del feed (monetización de la app)
@@ -63,19 +68,22 @@ export interface AdItem {
   color: string;
 }
 
-export interface Story { userId: ID; items: StoryItem[] }
+export interface Story { userId: ID; userName?: string; userGrad?: [string, string]; items: StoryItem[] }
 
-export interface Comment { id: ID; userId: ID; text: string; time: number }
+export interface Comment { id: ID; userId: ID; userName?: string; userGrad?: [string, string]; text: string; time: number }
 
 export interface Post {
   id: ID;
   userId: ID;
+  userName?: string;
+  userGrad?: [string, string];
   text: string;
   media?: string;
   mediaKind?: "image" | "video";
   likes: number;
   likedByMe: boolean;
   comments: Comment[];
+  commentsCount?: number;
   time: number;
 }
 
@@ -101,15 +109,16 @@ export interface VideoItem {
 export interface Channel {
   id: ID;
   name: string;
-  kind: "sales" | "video";
+  kind: "general";
   grad: [string, string];
   members: number;
+  memberUids?: ID[];
   verified?: boolean;
   description: string;
   joined: boolean;
-  products?: Product[];
-  videos?: VideoItem[];
-  posts?: { id: ID; userId: ID | "me"; text: string; time: number }[];
+  ownerId?: ID;
+  ownerName?: string;
+  posts?: { id: ID; uid: ID; name?: string; grad?: [string, string]; text: string; time: number }[];
 }
 
 export interface CallRecord {
@@ -133,13 +142,10 @@ export interface Contact {
   bio?: string;
   online?: boolean;
   lastSeenMin?: number;    // hace cuántos minutos se vio (aprox.)
-  distanceKm?: number;
-  interests?: string[];
-  matched?: boolean;       // viene de Descubrir
   onHeyU?: boolean;        // ya tiene la app instalada
 }
 
-export interface Me { name: string; handle: string; status: string; photo?: string; grad: [string, string] }
+export interface Me { name: string; handle: string; status: string; photo?: string; grad: [string, string]; inviteCode?: string }
 
 // Permisos del dispositivo solicitados en el registro
 export interface Permissions {
@@ -225,12 +231,14 @@ export interface State {
   onboarded: boolean;
   accent: string;
   me: Me;
+  email: string;                   // cuenta real (Firebase Auth)
   phone: string;
-  verified: boolean;               // número verificado por SMS
+  verified: boolean;
   acceptedTerms: boolean;
   acceptedPrivacy: boolean;
   ageConfirmed: boolean;
   registeredAt: number;
+  tourDone: boolean;               // tutorial visto
   permissions: Permissions;
   prefs: Prefs;
   contacts: Contact[];
@@ -240,18 +248,10 @@ export interface State {
   posts: Post[];
   channels: Channel[];
   calls: CallRecord[];
-  likedProfiles: ID[];
-  passedProfiles: ID[];
-  ads: AdItem[];
-  orders: { id: ID; title: string; price: number; image: string; channel: string; time: number }[];
   events: EventItem[];
-  devices: DeviceItem[];
-  connectedApps: ConnectedApp[];
   blocked: ID[];
   starred: StarredMsg[];
   parental: ParentalControls;
-  apiKey: string;
-  apiCalls: number;
 }
 
 export type Tab = "chats" | "stories" | "feed" | "channels" | "calls";

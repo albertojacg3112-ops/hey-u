@@ -14,7 +14,8 @@ import { LegalViewer } from "./legal";
 import CameraCapture from "./camera";
 import { Avatar, PrimaryButton } from "./ui";
 import { HeyULogo, Icon } from "./icons";
-import { DesktopLinkGate, useIsDesktop, useWebLinked } from "./link";
+import { Tour } from "./guide";
+import { fbConfigured } from "./firebase-config";
 
 export default function App() {
   return (
@@ -35,8 +36,6 @@ const TABS: { id: "chats" | "stories" | "feed" | "channels" | "calls"; icon: str
 function Shell() {
   const store = useStore();
   const { s, tab, setTab, openChatId, openChannelId, storyView, camera, call, profileOpen } = store;
-  const linked = useWebLinked();
-  const isDesktop = useIsDesktop();
 
   // Registrar service worker
   useEffect(() => {
@@ -47,9 +46,6 @@ function Shell() {
 
   const unreadTotal = useMemo(() => s.chats.reduce((acc, c) => acc + c.unread, 0), [s.chats]);
   const headerTitle = TABS.find((t) => t.id === tab)?.label ?? "Hey U!";
-
-  // En computadora: primero se vincula el celular con el código QR (estilo WhatsApp Web)
-  if (s.onboarded && isDesktop && !linked) return <DesktopLinkGate />;
 
   return (
     <div className="flex h-dvh overflow-hidden bg-[var(--bg)]">
@@ -141,7 +137,26 @@ function Shell() {
       <Toasts />
       <InstallBanner />
       <Splash />
-      {!s.onboarded && <Onboarding />}
+      {!s.onboarded && !fbConfigured && <SetupNeeded />}
+      {!s.onboarded && fbConfigured && <Onboarding />}
+      {s.onboarded && <Tour />}
+    </div>
+  );
+}
+
+// ============ Falta configurar la nube ============
+// Se muestra solo si el administrador aún no pega las claves de Firebase.
+function SetupNeeded() {
+  return (
+    <div className="fixed inset-0 z-[100] bg-[#0b0b16] flex flex-col items-center justify-center px-8 text-center">
+      <HeyULogo size={72} className="floaty" />
+      <h1 className="text-2xl font-extrabold mt-6">Hey U<span style={{ color: "var(--accent)" }}>!</span></h1>
+      <p className="text-dim mt-3 max-w-sm text-sm leading-relaxed">
+        La app aún no está conectada a la nube. Si administras Hey U!, abre el archivo
+        <code className="mx-1 bg-white/10 rounded px-1.5 py-0.5">components/firebase-config.ts</code>
+        y pega ahí tus claves de Firebase. Los pasos completos están en la guía de configuración.
+      </p>
+      <p className="text-[11px] text-dim mt-4">Cuentas reales · Firebase Auth + Firestore</p>
     </div>
   );
 }

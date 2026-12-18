@@ -11,8 +11,8 @@ import { gradCss, timeAgo } from "./data";
 export function StoriesTab() {
   const { s, setStoryView, openCamera, setProfileOpen } = useStore();
   const [composerOpen, setComposerOpen] = useState(false);
-  const contacts = s.contacts.filter((c) => s.stories.some((st) => st.userId === c.id));
-  const myStory = s.stories.find((st) => st.userId === "me");
+  const others = s.stories.filter((st) => st.userId !== (s as any).authUid);
+  const myStory = s.stories.find((st) => st.userId === (s as any).authUid);
 
   return (
     <div className="flex-1 overflow-y-auto pb-28">
@@ -31,14 +31,14 @@ export function StoriesTab() {
             <span className="text-[11px] text-dim truncate w-full text-center">Tu estado</span>
           </button>
 
-          {contacts.map((c) => {
-            const st = s.stories.find((x) => x.userId === c.id)!;
+          {others.map((st) => {
             const unseen = st.items.some((i) => !s.seenStories.includes(i.id));
+            const name = st.userName || "Usuario";
             return (
-              <button key={c.id} onClick={() => setStoryView({ userId: c.id, index: 0 })}
+              <button key={st.userId} onClick={() => setStoryView({ userId: st.userId, index: 0 })}
                 className="flex flex-col items-center gap-1.5 shrink-0 w-[72px]">
-                <Avatar name={c.name} grad={c.grad} photo={c.photo} size={64} ring seen={!unseen} />
-                <span className="text-[11px] truncate w-full text-center">{c.name.split(" ")[0]}</span>
+                <Avatar name={name} grad={st.userGrad ?? ["#8b5cf6", "#ec4899"]} photo={s.contacts.find((c) => c.id === st.userId)?.photo} size={64} ring seen={!unseen} />
+                <span className="text-[11px] truncate w-full text-center">{name.split(" ")[0]}</span>
               </button>
             );
           })}
@@ -64,17 +64,17 @@ export function StoriesTab() {
 
       <div className="px-4 pt-2">
         <p className="text-xs font-bold text-dim uppercase tracking-wide mb-2">Recientes</p>
-        {contacts.length === 0 && <EmptyState icon="status" title="Sin novedades" desc="Toca el círculo de perfil de un contacto para ver su estado cuando publique" />}
+        {others.length === 0 && <EmptyState icon="status" title="Sin novedades todavía" desc="Cuando tus amigos publiquen historias, las verás aquí. Manda la primera e invita a tu banda." />}
         <div className="space-y-1">
-          {contacts.map((c) => {
-            const st = s.stories.find((x) => x.userId === c.id)!;
+          {others.map((st) => {
             const unseen = st.items.some((i) => !s.seenStories.includes(i.id));
+            const name = st.userName || "Usuario";
             return (
-              <button key={c.id} onClick={() => setStoryView({ userId: c.id, index: 0 })}
+              <button key={st.userId} onClick={() => setStoryView({ userId: st.userId, index: 0 })}
                 className="w-full flex items-center gap-3 p-2.5 rounded-2xl hover:bg-white/5 text-left">
-                <Avatar name={c.name} grad={c.grad} photo={c.photo} size={46} ring seen={!unseen} />
+                <Avatar name={name} grad={st.userGrad ?? ["#8b5cf6", "#ec4899"]} photo={s.contacts.find((c) => c.id === st.userId)?.photo} size={46} ring seen={!unseen} />
                 <div className="min-w-0">
-                  <p className="font-semibold text-sm">{c.name}</p>
+                  <p className="font-semibold text-sm">{name}</p>
                   <p className="text-xs text-dim">{timeAgo(st.items[st.items.length - 1].time)} · {st.items.length} {st.items.length === 1 ? "publicación" : "publicaciones"}</p>
                 </div>
               </button>
@@ -95,6 +95,7 @@ function StoryComposer({ onClose }: { onClose: () => void }) {
   const [text, setText] = useState("");
   const [bgIdx, setBgIdx] = useState(0);
   const [media, setMedia] = useState<{ src: string; kind: "image" | "video" } | null>(null);
+  const fileRef = React.useRef<HTMLInputElement | null>(null);
   const bgList = [
     "linear-gradient(135deg,#8b5cf6,#ec4899)",
     "linear-gradient(135deg,#22d3ee,#8b5cf6)",
@@ -103,10 +104,13 @@ function StoryComposer({ onClose }: { onClose: () => void }) {
     "linear-gradient(135deg,#0f172a,#334155)",
   ];
 
-  const publish = () => {
-    if (media) addStoryItem({ kind: media.kind === "video" ? "video" : "image", src: media.src });
-    else if (text.trim()) addStoryItem({ kind: "text", text: text.trim(), bg: bgList[bgIdx] });
-    else { toast("Escribe algo o agrega una foto"); return; }
+  const publish = async () => {
+    if (media) {
+      if (media.kind === "video") { toast("Los videos en estados llegan pronto; publica una foto"); return; }
+      await addStoryItem({ kind: "image", src: media.src });
+    } else if (text.trim()) {
+      await addStoryItem({ kind: "text", text: text.trim(), bg: bgList[bgIdx] });
+    } else { toast("Escribe algo o agrega una foto"); return; }
     onClose();
   };
 
@@ -132,12 +136,27 @@ function StoryComposer({ onClose }: { onClose: () => void }) {
                 <p className="text-xs text-dim">Escribe con fondos de colores</p>
               </div>
             </button>
-            <button onClick={() => openCamera({ mode: "photo", allowSwitch: true, maxDurationSec: 5, onCapture: (r) => { setStep("media"); setMedia({ src: r.src, kind: r.kind }); } })}
+            <button onClick={() => openCamera({ mode: "photo", allowSwitch: true, maxDurationSec: 5, onCapture: (r) => { if (r.kind === "video") { toast("Los videos en estados llegan pronto"); return; } setStep("media"); setMedia({ src: r.src, kind: "image" }); } })}
               className="w-full flex items-center gap-3 p-4 rounded-3xl bg-surface border border-line active:scale-95 transition">
               <span className="w-12 h-12 rounded-2xl grad grid place-items-center text-white"><Icon name="camera" size={22} /></span>
               <div className="text-left">
-                <p className="font-semibold">Foto o video</p>
-                <p className="text-xs text-dim">Video de 3 a 5 segundos máximo</p>
+                <p className="font-semibold">Tomar una foto</p>
+                <p className="text-xs text-dim">Desaparece en 24 horas</p>
+              </div>
+            </button>
+            <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={(e) => {
+              const f = e.target.files?.[0]; if (!f) return;
+              const reader = new FileReader();
+              reader.onload = () => { setStep("media"); setMedia({ src: String(reader.result), kind: "image" }); };
+              reader.readAsDataURL(f);
+              e.target.value = "";
+            }} />
+            <button onClick={() => fileRef.current?.click()}
+              className="w-full flex items-center gap-3 p-4 rounded-3xl bg-surface border border-line active:scale-95 transition">
+              <span className="w-12 h-12 rounded-2xl bg-white/5 grid place-items-center text-dim"><Icon name="image" size={22} /></span>
+              <div className="text-left">
+                <p className="font-semibold">Elegir de tu galería</p>
+                <p className="text-xs text-dim">Sube una foto de tu teléfono</p>
               </div>
             </button>
           </div>
@@ -179,7 +198,7 @@ function StoryComposer({ onClose }: { onClose: () => void }) {
 
 // ============ Visor de estados ============
 export function StoryViewer() {
-  const { s, storyView, setStoryView, markStorySeen, sendMessage, chatOfContact, openChat, toast } = useStore();
+  const { s, authUid, storyView, setStoryView, markStorySeen, sendMessage, chatOfContact, openChat, toast } = useStore();
   const [paused, setPaused] = useState(false);
   const [reply, setReply] = useState("");
   const [liked, setLiked] = useState<Record<string, boolean>>({});
@@ -211,8 +230,9 @@ export function StoryViewer() {
   const story = s.stories.find((st) => st.userId === storyView.userId);
   if (!story || story.items.length === 0) { setStoryView(null); return null; }
   const item: StoryItem = story.items[Math.min(storyView.index, story.items.length - 1)];
-  const contact = story.userId === "me" ? null : s.contacts.find((c) => c.id === story.userId);
-  const name = story.userId === "me" ? (s.me.name || "Tú") : contact?.name ?? "Contacto";
+  const isMine = story.userId === authUid;
+  const contact = isMine ? null : s.contacts.find((c) => c.id === story.userId);
+  const name = isMine ? (s.me.name || "Tú") : (story.userName || contact?.name || "Usuario");
 
   const next = () => {
     if (storyView.index < story.items.length - 1) setStoryView({ userId: storyView.userId, index: storyView.index + 1 });
@@ -224,9 +244,10 @@ export function StoryViewer() {
   const close = () => setStoryView(null);
 
   const sendReply = () => {
-    if (!reply.trim() || story.userId === "me") return;
-    const chat = chatOfContact(story.userId);
-    sendMessage(chat.id, { kind: "text", text: `Respondí a tu estado: ${reply.trim()}` });
+    if (!reply.trim() || isMine) return;
+    if (!contact) { toast("Solo puedes responder a tus amigos conectados"); return; }
+    const chat = chatOfContact(contact.id);
+    void sendMessage(chat.id, { kind: "text", text: `Respondí a tu estado: ${reply.trim()}` });
     setReply("");
     toast(`Enviado a ${name.split(" ")[0]}`);
     openChat(chat.id);
@@ -248,9 +269,9 @@ export function StoryViewer() {
       </div>
 
       <div className="flex items-center gap-2.5 px-3 py-2.5">
-        {story.userId === "me"
+        {isMine
           ? <Avatar name={name} grad={s.me.grad} photo={s.me.photo} size={34} />
-          : <Avatar name={name} grad={contact?.grad ?? ["#8b5cf6", "#ec4899"]} photo={contact?.photo} size={34} />}
+          : <Avatar name={name} grad={story.userGrad ?? contact?.grad ?? ["#8b5cf6", "#ec4899"]} photo={contact?.photo} size={34} />}
         <div className="flex-1">
           <p className="text-white font-semibold text-sm">{name}</p>
           <p className="text-white/60 text-[11px]">{timeAgo(item.time)}</p>
@@ -285,7 +306,7 @@ export function StoryViewer() {
         <button className="absolute right-0 top-0 bottom-16 w-1/3" onClick={(e) => { e.stopPropagation(); next(); }} aria-label="Siguiente" />
       </div>
 
-      {story.userId !== "me" ? (
+      {!isMine ? (
         <div className="flex items-center gap-2 px-4 pb-[max(env(safe-area-inset-bottom),16px)] pt-3">
           <div className="flex-1 flex items-center bg-white/10 border border-white/20 rounded-full px-4">
             <input
@@ -306,7 +327,7 @@ export function StoryViewer() {
         </div>
       ) : (
         <div className="px-4 pb-[max(env(safe-area-inset-bottom),16px)] pt-3 text-center text-white/50 text-xs">
-          Solo tú puedes ver tus estados en esta demo. Publica más desde el botón de la cámara.
+          Tu historia desaparece en 24 horas. Publica más desde el botón de la cámara.
         </div>
       )}
     </div>

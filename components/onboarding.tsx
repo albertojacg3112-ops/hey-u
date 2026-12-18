@@ -1,14 +1,17 @@
-// Registro de Hey U!: número de celular, verificación por SMS, mayoría de edad (18+),
-// aceptación de términos y permisos del teléfono. Mobile-first: se registra desde el celular.
+// Registro de Hey U!: cuentas REALES con Firebase Auth.
+// Correo + contraseña (gratis) o teléfono con SMS real (si el admin activa Blaze).
+// Mayoría de edad (18+), términos y permisos del teléfono. Mobile-first.
 "use client";
 import React, { useEffect, useRef, useState } from "react";
 import { useStore } from "./store";
 import { HeyULogo, Icon } from "./icons";
 import { PrimaryButton } from "./ui";
-import { avatarUri } from "./data";
 import { openLegal } from "./legal";
+import { phoneReady, registerEmail, loginEmail, resetPassword, startPhoneAuth, confirmPhoneCode } from "./cloud";
+import type { ConfirmationResult } from "firebase/auth";
 
-type Step = "welcome" | "phone" | "legal" | "code" | "perms" | "profile";
+type Step = "welcome" | "account" | "legal" | "code" | "perms" | "profile";
+type Mode = "email" | "phone";
 
 function fmtPhone(v: string): string {
   const d = v.replace(/\D/g, "").slice(0, 10);
@@ -17,22 +20,42 @@ function fmtPhone(v: string): string {
   return `${d.slice(0, 3)} ${d.slice(3, 6)} ${d.slice(6)}`;
 }
 
+function authErrorText(e: any): string {
+  const code = String(e?.code ?? "");
+  if (code.includes("email-already-in-use")) return "Ese correo ya tiene una cuenta. Usa «Ya tengo cuenta» para entrar.";
+  if (code.includes("invalid-email")) return "El correo no tiene un formato válido.";
+  if (code.includes("weak-password")) return "La contraseña necesita al menos 6 caracteres.";
+  if (code.includes("invalid-credential") || code.includes("wrong-password") || code.includes("user-not-found")) return "Correo o contraseña incorrectos.";
+  if (code.includes("too-many-requests")) return "Demasiados intentos. Espera un momento y vuelve a intentar.";
+  if (code.includes("invalid-phone-number")) return "El número de teléfono no es válido.";
+  if (code.includes("invalid-verification-code")) return "El código no es correcto. Revísalo e intenta de nuevo.";
+  if (code.includes("sms-quota-exceeded")) return "Se alcanzó el límite diario de SMS. Intenta mañana o entra con correo.";
+  if (code.includes("network")) return "Sin internet. Revisa tu conexión.";
+  if (code.includes("operation-not-allowed")) return "Este método de registro no está activado todavía.";
+  return e?.message?.replace("Firebase: ", "") ?? "Ocurrió un error. Intenta de nuevo.";
+}
+
 export function Onboarding() {
-  const { register, toast } = useStore();
+  const { register, loginExisting, toast } = useStore();
   const [step, setStep] = useState<Step>("welcome");
+  const [mode, setMode] = useState<Mode>("email");
+  const [email, setEmail] = useState("");
+  const [pass, setPass] = useState("");
+  const [isLogin, setIsLogin] = useState(false);
   const [phone, setPhone] = useState("");
   const [ageOk, setAgeOk] = useState(false);
   const [termsOk, setTermsOk] = useState(false);
   const [privOk, setPrivOk] = useState(false);
   const [code, setCode] = useState(["", "", "", "", "", ""]);
-  const [secsLeft, setSecsLeft] = useState(30);
+  const [secsLeft, setSecsLeft] = useState(60);
   const [name, setName] = useState("");
-  const [photo, setPhoto] = useState<string | undefined>(undefined);
   const [perms, setPerms] = useState({ notifications: false, contacts: false, camera: false, microphone: false, photos: false, location: false });
   const [syncing, setSyncing] = useState(false);
   const [locating, setLocating] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [conf, setConf] = useState<ConfirmationResult | null>(null);
   const codeRefs = useRef<(HTMLInputElement | null)[]>([]);
-  const demoCode = "482913";
 
   const digits = phone.replace(/\D/g, "");
 
@@ -42,13 +65,6 @@ export function Onboarding() {
     const t = window.setTimeout(() => setSecsLeft((s) => s - 1), 1000);
     return () => window.clearTimeout(t);
   }, [step, secsLeft]);
-
-  const openSms = () => {
-    const appUrl = typeof window !== "undefined" ? window.location.origin : "";
-    const body = encodeURIComponent(`¡Únete a Hey U! Chatea, llama y comparte con todos. Descárgala aquí: ${appUrl}`);
-    try { window.open(`sms:?&body=${body}`, "_self"); } catch { /* no soportado */ }
-    toast("SMS de invitación enviado");
-  };
 
   const requestNotifications = async () => {
     try {
@@ -67,44 +83,41 @@ export function Onboarding() {
     window.setTimeout(() => {
       setPerms((p) => ({ ...p, contacts: true }));
       setSyncing(false);
-      toast("8 contactos sincronizados de tu móvil");
-    }, 1200);
+      toast("Permiso de contactos concedido");
+    }, 800);
   };
 
-  // Cámara real (getUserMedia); se libera de inmediato tras conceder
   const requestCamera = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: true });
       stream.getTracks().forEach((t) => t.stop());
       setPerms((p) => ({ ...p, camera: true }));
-      toast("Cámara lista para fotos, estados y videollamadas");
+      toast("Cámara lista para fotos y estados");
     } catch {
       setPerms((p) => ({ ...p, camera: false }));
       toast("No se pudo acceder a la cámara; puedes activarla después");
     }
   };
 
-  // Micrófono real (getUserMedia); se libera de inmediato tras conceder
   const requestMic = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       stream.getTracks().forEach((t) => t.stop());
       setPerms((p) => ({ ...p, microphone: true }));
-      toast("Micrófono listo para notas de voz y llamadas");
+      toast("Micrófono listo para notas de voz");
     } catch {
       setPerms((p) => ({ ...p, microphone: false }));
       toast("No se pudo acceder al micrófono; puedes activarlo después");
     }
   };
 
-  // Galería/fotos: en la demo se concede al confirmar (guardar multimedia)
   const requestPhotos = () => {
     setSyncing(true);
     window.setTimeout(() => {
       setPerms((p) => ({ ...p, photos: true }));
       setSyncing(false);
       toast("Galería lista para guardar fotos y videos");
-    }, 700);
+    }, 600);
   };
 
   const askLocation = () => {
@@ -120,10 +133,60 @@ export function Onboarding() {
     } else done(true);
   };
 
-  const verify = (arr: string[]) => {
-    if (arr.join("").length === 6) {
-      window.setTimeout(() => setStep("perms"), 350);
-    }
+  // ---------- Autenticación real ----------
+  const finishEmailRegister = async () => {
+    setBusy(true); setErr("");
+    try {
+      await registerEmail(email, pass);
+      setStep("perms");
+    } catch (e) { setErr(authErrorText(e)); }
+    setBusy(false);
+  };
+
+  const doLogin = async () => {
+    setBusy(true); setErr("");
+    try {
+      const { uid } = await loginEmail(email, pass);
+      await loginExisting(uid, email.trim().toLowerCase());
+    } catch (e) { setErr(authErrorText(e)); }
+    setBusy(false);
+  };
+
+  const doReset = async () => {
+    setBusy(true); setErr("");
+    try {
+      await resetPassword(email);
+      toast("Te enviamos un correo para restablecer tu contraseña");
+      setErr("");
+    } catch (e) { setErr(authErrorText(e)); }
+    setBusy(false);
+  };
+
+  const sendPhoneCode = async () => {
+    setBusy(true); setErr("");
+    try {
+      const c = await startPhoneAuth("+52" + digits);
+      setConf(c);
+      setSecsLeft(60);
+      setStep("code");
+    } catch (e) { setErr(authErrorText(e)); }
+    setBusy(false);
+  };
+
+  const resendPhoneCode = async () => {
+    setCode(["", "", "", "", "", ""]);
+    await sendPhoneCode();
+  };
+
+  const checkCode = async (arr: string[]) => {
+    const joined = arr.join("");
+    if (joined.length !== 6 || !conf) return;
+    setBusy(true); setErr("");
+    try {
+      await confirmPhoneCode(conf, joined);
+      setStep("perms");
+    } catch (e) { setErr(authErrorText(e)); setCode(["", "", "", "", "", ""]); }
+    setBusy(false);
   };
 
   const setDigit = (i: number, v: string) => {
@@ -132,11 +195,28 @@ export function Onboarding() {
     arr[i] = d;
     setCode(arr);
     if (d && i < 5) codeRefs.current[i + 1]?.focus();
-    verify(arr);
+    void checkCode(arr);
   };
+
+  const finishProfile = async () => {
+    setBusy(true); setErr("");
+    try {
+      await register({
+        name,
+        permissions: perms,
+        email: mode === "email" ? email.trim().toLowerCase() : undefined,
+        phone: mode === "phone" ? "+52 " + fmtPhone(phone) : undefined,
+      });
+    } catch (e) { setErr(authErrorText(e)); }
+    setBusy(false);
+  };
+
+  const legalOk = ageOk && termsOk && privOk;
 
   return (
     <div className="fixed inset-0 z-[100] bg-[#0b0b16] flex flex-col overflow-y-auto">
+      {/* Contenedor invisible para el reCAPTCHA de Firebase (teléfono) */}
+      <div id="recaptcha-slot" />
       <div className="absolute inset-0 pointer-events-none overflow-hidden">
         <div className="blob absolute -top-24 -left-24 w-72 h-72 rounded-full blur-3xl opacity-30" style={{ background: "radial-gradient(circle, var(--accent), transparent 70%)" }} />
         <div className="blob absolute bottom-0 -right-24 w-80 h-80 rounded-full blur-3xl opacity-25" style={{ background: "radial-gradient(circle, #ec4899, transparent 70%)", animationDelay: "-7s" }} />
@@ -148,40 +228,106 @@ export function Onboarding() {
           <div className="fadeup flex flex-col items-center">
             <HeyULogo size={86} className="floaty" />
             <h1 className="text-4xl font-extrabold mt-5 tracking-tight">Hey U<span style={{ color: "var(--accent)" }}>!</span></h1>
-            <p className="text-dim mt-2 max-w-xs">Chats, novedades, llamadas, canales y más. Todo en una sola app.</p>
+            <p className="text-dim mt-2 max-w-xs">La red social real: tus chats, tu feed, tus historias y tus canales. Todo en una sola app.</p>
             <div className="mt-7 flex flex-wrap justify-center gap-2 max-w-sm">
-              {["Chats", "Novedades", "Llamadas", "Canales", "Ubicación en vivo", "Eventos", "Marketplace"].map((f) => (
+              {["Chats", "Historias", "Feed", "Canales", "Invitaciones", "Eventos"].map((f) => (
                 <span key={f} className="text-[11px] font-semibold bg-white/5 border border-line rounded-full px-3 py-1.5 text-dim">{f}</span>
               ))}
             </div>
             <p className="text-[11px] text-dim mt-7 max-w-[260px]">Solo para mayores de 18 años. Se requiere internet o datos móviles.</p>
-            <PrimaryButton className="mt-4 w-72" onClick={() => setStep("phone")}>Crear mi cuenta</PrimaryButton>
-            <p className="text-[11px] text-dim mt-4 max-w-[250px]">Se enviará un SMS a contactos que no tengan la app, solo cuando tú lo pidas.</p>
+            <PrimaryButton className="mt-4 w-72" onClick={() => setStep("account")}>Crear mi cuenta</PrimaryButton>
+            <button onClick={() => { setIsLogin(true); setMode("email"); setStep("account"); }} className="mt-3 text-sm font-semibold" style={{ color: "var(--accent)" }}>
+              Ya tengo cuenta — Entrar
+            </button>
+            <p className="text-[11px] text-dim mt-4 max-w-[250px]">Tus chats y publicaciones se sincronizan en la nube: verás a tus amigos en tiempo real.</p>
           </div>
         )}
 
-        {step === "phone" && (
+        {step === "account" && (
           <div className="fadeup w-full flex flex-col items-center">
-            <span className="w-12 h-12 rounded-2xl grad grid place-items-center text-white mb-4"><Icon name="phone" size={22} /></span>
-            <h2 className="text-2xl font-bold">¿Cuál es tu número?</h2>
-            <p className="text-sm text-dim mt-1">Te enviaremos un código por SMS para verificarlo.</p>
-            <div className="flex items-center gap-2 mt-6 w-72">
-              <span className="bg-surface border border-line rounded-2xl px-3 py-3.5 text-sm font-semibold flex items-center gap-1.5 shrink-0">
-                <span className="text-base">🇲🇽</span> +52
-              </span>
-              <input
-                value={fmtPhone(phone)}
-                onChange={(e) => setPhone(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter" && digits.length === 10) setStep("legal"); }}
-                inputMode="numeric" placeholder="10 dígitos" autoFocus
-                className="flex-1 bg-surface border border-line rounded-2xl px-4 py-3.5 outline-none text-base focus:border-white/30 placeholder:text-dim"
-              />
-            </div>
-            <p className="text-[11px] text-dim mt-3 max-w-[260px]">Tu número solo se usa para crear tu cuenta y que tus contactos te encuentren. Nunca se muestra públicamente.</p>
-            <PrimaryButton className="mt-6 w-72" disabled={digits.length !== 10} onClick={() => setStep("legal")}>
-              Continuar
-            </PrimaryButton>
-            <button onClick={() => setStep("welcome")} className="mt-4 text-sm text-dim flex items-center gap-1.5"><Icon name="left" size={14} /> Volver</button>
+            <span className="w-12 h-12 rounded-2xl grad grid place-items-center text-white mb-4"><Icon name={isLogin ? "user" : "shield"} size={22} /></span>
+            <h2 className="text-2xl font-bold">{isLogin ? "Bienvenido de vuelta" : "¿Cómo entras a Hey U!?"}</h2>
+            <p className="text-sm text-dim mt-1">{isLogin ? "Entra con tu correo y contraseña." : "Elige cómo crear tu cuenta real."}</p>
+
+            {!isLogin && phoneReady() && (
+              <div className="flex gap-2 mt-5 w-72">
+                <button onClick={() => { setMode("email"); setErr(""); }}
+                  className={`flex-1 rounded-2xl py-2.5 text-sm font-semibold border transition ${mode === "email" ? "border-transparent text-white" : "border-line text-dim"}`}
+                  style={mode === "email" ? { background: "var(--accent)" } : undefined}>Correo</button>
+                <button onClick={() => { setMode("phone"); setErr(""); }}
+                  className={`flex-1 rounded-2xl py-2.5 text-sm font-semibold border transition ${mode === "phone" ? "border-transparent text-white" : "border-line text-dim"}`}
+                  style={mode === "phone" ? { background: "var(--accent)" } : undefined}>Teléfono</button>
+              </div>
+            )}
+
+            {mode === "email" && (
+              <div className="w-72 mt-5 space-y-2.5">
+                <input
+                  value={email} onChange={(e) => { setEmail(e.target.value); setErr(""); }}
+                  onKeyDown={(e) => { if (e.key === "Enter") { void (isLogin ? doLogin() : setStep("legal")); } }}
+                  type="email" placeholder="tu@correo.com" autoFocus autoComplete="email"
+                  className="w-full bg-surface border border-line rounded-2xl px-4 py-3.5 outline-none text-base focus:border-white/30 placeholder:text-dim"
+                />
+                <input
+                  value={pass} onChange={(e) => { setPass(e.target.value); setErr(""); }}
+                  onKeyDown={(e) => { if (e.key === "Enter") { void (isLogin ? doLogin() : setStep("legal")); } }}
+                  type="password" placeholder="Contraseña (mínimo 6)" autoComplete={isLogin ? "current-password" : "new-password"}
+                  className="w-full bg-surface border border-line rounded-2xl px-4 py-3.5 outline-none text-base focus:border-white/30 placeholder:text-dim"
+                />
+              </div>
+            )}
+
+            {mode === "phone" && (
+              <div className="flex items-center gap-2 mt-5 w-72">
+                <span className="bg-surface border border-line rounded-2xl px-3 py-3.5 text-sm font-semibold flex items-center gap-1.5 shrink-0">
+                  <span className="text-base">🇲🇽</span> +52
+                </span>
+                <input
+                  value={fmtPhone(phone)}
+                  onChange={(e) => { setPhone(e.target.value); setErr(""); }}
+                  onKeyDown={(e) => { if (e.key === "Enter" && digits.length === 10) setStep("legal"); }}
+                  inputMode="numeric" placeholder="10 dígitos" autoFocus
+                  className="flex-1 bg-surface border border-line rounded-2xl px-4 py-3.5 outline-none text-base focus:border-white/30 placeholder:text-dim"
+                />
+              </div>
+            )}
+
+            {err && <p className="mt-3 text-[12px] text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2 max-w-[280px]">{err}</p>}
+
+            {mode === "email" && !isLogin && (
+              <PrimaryButton className="mt-5 w-72" disabled={!email.includes("@") || pass.length < 6 || busy}
+                onClick={() => setStep("legal")}>
+                {busy ? "Un momento…" : "Continuar"}
+              </PrimaryButton>
+            )}
+            {mode === "email" && isLogin && (
+              <PrimaryButton className="mt-5 w-72" disabled={!email.includes("@") || pass.length < 6 || busy}
+                onClick={doLogin}>
+                {busy ? "Entrando…" : "Entrar"}
+              </PrimaryButton>
+            )}
+            {mode === "email" && isLogin && (
+              <button onClick={doReset} disabled={busy || !email.includes("@")} className="mt-2 text-[12px] text-dim underline underline-offset-4 disabled:opacity-40">
+                Olvidé mi contraseña
+              </button>
+            )}
+            {mode === "phone" && (
+              <PrimaryButton className="mt-5 w-72" disabled={digits.length !== 10 || busy}
+                onClick={() => setStep("legal")}>
+                Continuar
+              </PrimaryButton>
+            )}
+
+            <button onClick={() => { setIsLogin(!isLogin); setErr(""); }} className="mt-4 text-sm text-dim">
+              {isLogin ? "¿Primera vez? Crear una cuenta nueva" : "¿Ya tienes cuenta? Entrar"}
+            </button>
+            <button onClick={() => setStep("welcome")} className="mt-2 text-sm text-dim flex items-center gap-1.5"><Icon name="left" size={14} /> Volver</button>
+            {!isLogin && mode === "email" && (
+              <p className="text-[11px] text-dim mt-4 max-w-[260px]">Tu correo solo se usa para tu cuenta. Nadie de la app lo ve.</p>
+            )}
+            {!isLogin && mode === "phone" && (
+              <p className="text-[11px] text-dim mt-4 max-w-[260px]">Tu número solo se usa para que tus contactos te encuentren. Nunca se muestra públicamente.</p>
+            )}
           </div>
         )}
 
@@ -215,11 +361,15 @@ export function Onboarding() {
               </div>
             </div>
             <p className="text-[11px] text-dim mt-3 max-w-[280px]">La ubicación se pedirá solo una vez para mostrarte gente cerca; después puedes desactivarla.</p>
-            <PrimaryButton className="mt-5 w-72" disabled={!ageOk || !termsOk || !privOk}
-              onClick={() => { setSecsLeft(30); setStep("code"); }}>
-              Aceptar y continuar
+            {err && <p className="mt-3 text-[12px] text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2 max-w-[280px]">{err}</p>}
+            <PrimaryButton className="mt-5 w-72" disabled={!legalOk || busy}
+              onClick={() => {
+                if (mode === "email" && !isLogin) void finishEmailRegister();
+                else if (mode === "phone") void sendPhoneCode();
+              }}>
+              {busy ? "Creando tu cuenta…" : "Aceptar y continuar"}
             </PrimaryButton>
-            <button onClick={() => setStep("phone")} className="mt-4 text-sm text-dim flex items-center gap-1.5"><Icon name="left" size={14} /> Volver</button>
+            <button onClick={() => setStep("account")} className="mt-4 text-sm text-dim flex items-center gap-1.5"><Icon name="left" size={14} /> Volver</button>
           </div>
         )}
 
@@ -241,16 +391,14 @@ export function Onboarding() {
                 />
               ))}
             </div>
-            <div className="mt-4 bg-amber-400/10 border border-amber-400/30 rounded-2xl px-4 py-2.5 text-[12px] text-amber-200">
-              Modo demo: tu código es <b className="font-mono tracking-widest">{demoCode}</b>
-            </div>
+            {err && <p className="mt-3 text-[12px] text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2 max-w-[280px]">{err}</p>}
             <button
-              onClick={() => { setCode(["", "", "", "", "", ""]); setSecsLeft(30); toast("Reenviamos el código por SMS"); }}
-              disabled={secsLeft > 0}
+              onClick={() => { void resendPhoneCode(); }}
+              disabled={secsLeft > 0 || busy}
               className="mt-4 text-sm text-dim underline underline-offset-4 disabled:opacity-40">
               {secsLeft > 0 ? `Reenviar código en ${secsLeft}s` : "Reenviar código"}
             </button>
-            <button onClick={() => setStep("legal")} className="mt-3 text-sm text-dim flex items-center gap-1.5"><Icon name="left" size={14} /> Cambiar número</button>
+            <button onClick={() => setStep("account")} className="mt-3 text-sm text-dim flex items-center gap-1.5"><Icon name="left" size={14} /> Cambiar número</button>
           </div>
         )}
 
@@ -258,11 +406,11 @@ export function Onboarding() {
           <div className="fadeup w-full flex flex-col items-center">
             <span className="w-12 h-12 rounded-2xl grad grid place-items-center text-white mb-4"><Icon name="shield" size={22} /></span>
             <h2 className="text-2xl font-bold">Permisos del teléfono</h2>
-            <p className="text-sm text-dim mt-1 max-w-[300px]">Hey U! necesita estos permisos para chatear, llamar y compartir. Los puedes cambiar después en Ajustes.</p>
+            <p className="text-sm text-dim mt-1 max-w-[300px]">Hey U! necesita estos permisos para chatear y compartir. Los puedes cambiar después en Ajustes.</p>
             <div className="w-full bg-surface border border-line rounded-3xl mt-5 divide-y divide-line text-left">
-              <PermRow icon="bell" title="Notificaciones" desc="Mensajes, grupos y llamadas"
+              <PermRow icon="bell" title="Notificaciones" desc="Mensajes, grupos y eventos"
                 ok={perms.notifications} onAsk={requestNotifications} />
-              <PermRow icon="users" title="Contactos" desc="Para chatear con tu agenda del móvil"
+              <PermRow icon="users" title="Contactos" desc="Para encontrar a tus amigos e invitarlos"
                 ok={perms.contacts} onAsk={syncContacts} loading={syncing} />
               <PermRow icon="camera" title="Cámara" desc="Fotos, estados y videollamadas"
                 ok={perms.camera} onAsk={requestCamera} />
@@ -283,31 +431,26 @@ export function Onboarding() {
           <div className="fadeup w-full flex flex-col items-center">
             <span className="w-12 h-12 rounded-2xl grad grid place-items-center text-white mb-4"><Icon name="user" size={22} /></span>
             <h2 className="text-2xl font-bold">¿Cómo te llamas?</h2>
-            <p className="text-sm text-dim mt-1">Así te verán tus contactos.</p>
+            <p className="text-sm text-dim mt-1">Así te verán tus amigos.</p>
             <input
               value={name} onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter" && name.trim()) register({ phone: "+52 " + fmtPhone(phone), name, permissions: perms }); }}
+              onKeyDown={(e) => { if (e.key === "Enter" && name.trim()) void finishProfile(); }}
               placeholder="Tu nombre" autoFocus
               className="mt-6 w-72 bg-surface border border-line rounded-2xl px-4 py-3.5 outline-none text-center text-base focus:border-white/30 placeholder:text-dim"
             />
-            <div className="flex gap-2 mt-3">
-              {["Disponible", "En el rollo", "Solo Hey U!", "Ocupado"].map((st) => (
-                <button key={st} onClick={() => setName((n) => n || name)} className="hidden" />
-              ))}
-            </div>
-            <PrimaryButton className="mt-4 w-72" disabled={!name.trim()}
-              onClick={() => register({ phone: "+52 " + fmtPhone(phone), name, permissions: perms })}>
-              ¡Empezar a usar Hey U!
+            {err && <p className="mt-3 text-[12px] text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2 max-w-[280px]">{err}</p>}
+            <PrimaryButton className="mt-4 w-72" disabled={!name.trim() || busy}
+              onClick={() => void finishProfile()}>
+              {busy ? "Creando tu cuenta…" : "¡Empezar a usar Hey U!"}
             </PrimaryButton>
             <p className="text-[11px] text-dim mt-4 max-w-[260px]">
-              Al continuar, se creará tu cuenta con el número +52 {fmtPhone(phone)}. Tu foto se puede cambiar después.
+              {mode === "email"
+                ? `Tu cuenta real se crea con el correo ${email}.`
+                : `Tu cuenta real se crea con el número +52 ${fmtPhone(phone)}.`} Tu foto se puede cambiar después.
             </p>
-            {photo && <img src={photo || avatarUri(name || "U", ["#8b5cf6", "#ec4899"])} alt="preview" className="hidden" />}
           </div>
         )}
       </div>
-
-      <button onClick={openSms} className="hidden" />
     </div>
   );
 }
@@ -330,7 +473,7 @@ function PermRow({ icon, title, desc, ok, onAsk, loading, optional }: {
         <button onClick={onAsk} disabled={loading}
           className="text-xs font-semibold rounded-full px-3 py-1.5 active:scale-95 transition text-white"
           style={{ background: "var(--accent)" }}>
-          {loading ? "Sincronizando…" : "Permitir"}
+          {loading ? "Un momento…" : "Permitir"}
         </button>
       )}
     </div>

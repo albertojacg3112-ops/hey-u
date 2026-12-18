@@ -5,16 +5,17 @@ import React, { useMemo, useState } from "react";
 import { useStore } from "./store";
 import { Avatar, IconButton, Modal, Toggle, useEscape } from "./ui";
 import { Icon, HeyULogo } from "./icons";
-import { ACCENTS, APP_URL, TONES } from "./data";
+import { ACCENTS, TONES } from "./data";
 import { APP_ICONS, BUBBLES, THEMES, TEXT_COLORS, WALLPAPERS, iconFileFor, playTone } from "./theme";
 import { openLegal } from "./legal";
-import { LinkDevicesCard, setWebLinked } from "./link";
 import { InviteModal } from "./invite";
+import { GuideScreen } from "./guide";
+import { phoneReady } from "./cloud";
 import type { Contact } from "./types";
 
 type Screen =
   | "hub" | "cuenta" | "privacidad" | "listas" | "apariencia" | "eventos"
-  | "notif" | "storage" | "dispositivos" | "parental" | "permisos" | "connect"
+  | "notif" | "storage" | "parental" | "permisos"
   | "ayuda" | "numero" | "destacados" | "bloqueados" | "info-cuenta";
 
 export function SettingsScreen() {
@@ -44,10 +45,8 @@ export function SettingsScreen() {
               {screen === "eventos" && <Eventos />}
               {screen === "notif" && <Notif />}
               {screen === "storage" && <Storage />}
-              {screen === "dispositivos" && <Dispositivos />}
               {screen === "parental" && <Parental />}
               {screen === "permisos" && <Permisos />}
-              {screen === "connect" && <Connect />}
               {screen === "ayuda" && <Ayuda />}
               {screen === "destacados" && <Destacados />}
             </div>
@@ -62,8 +61,8 @@ const TITLE: Record<Exclude<Screen, "hub">, string> = {
   cuenta: "Cuenta y seguridad", numero: "Cambiar número", "info-cuenta": "Información de la cuenta",
   privacidad: "Privacidad", bloqueados: "Contactos bloqueados", listas: "Listas",
   apariencia: "Apariencia", eventos: "Eventos", notif: "Notificaciones",
-  storage: "Almacenamiento y datos", dispositivos: "Dispositivos vinculados",
-  parental: "Controles parentales", permisos: "Permisos", connect: "Hey U! Connect",
+  storage: "Almacenamiento y datos",
+  parental: "Controles parentales", permisos: "Permisos",
   ayuda: "Ayuda y soporte", destacados: "Mensajes destacados",
 };
 
@@ -159,8 +158,9 @@ const TMP_OPTS = [
 
 // ============ Hub principal ============
 function Hub({ onOpen, onClose }: { onOpen: (s: Screen) => void; onClose: () => void }) {
-  const { s, resetApp, setSettingsOpen } = useStore();
-  const [resetOpen, setResetOpen] = useState(false);
+  const { s, logout, setSettingsOpen } = useStore();
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [logoutOpen, setLogoutOpen] = useState(false);
   const upcoming = s.events.length;
   const unreadStars = s.starred.length;
   return (
@@ -175,7 +175,7 @@ function Hub({ onOpen, onClose }: { onOpen: (s: Screen) => void; onClose: () => 
           <Avatar name={s.me.name || "Tú"} grad={s.me.grad} photo={s.me.photo} size={64} />
           <div className="min-w-0">
             <p className="font-bold text-lg truncate">{s.me.name || "Invitado"}</p>
-            <p className="text-xs text-dim truncate">{s.phone || "+52 55 0000 0000"}</p>
+            <p className="text-xs text-dim truncate">{s.email || s.phone || "Cuenta Hey U!"}</p>
             <p className="text-[11px] text-emerald-400 flex items-center gap-1 mt-0.5">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 inline-block" /> en línea
             </p>
@@ -184,9 +184,9 @@ function Hub({ onOpen, onClose }: { onOpen: (s: Screen) => void; onClose: () => 
         <p className="text-sm text-dim px-1 mb-1">{s.me.status}</p>
 
         <SGroup label="Cuenta">
-          <SRow icon="shield" title="Cuenta y seguridad" desc="Notificaciones de seguridad, cambiar número" onClick={() => onOpen("cuenta")} />
+          <SRow icon="shield" title="Cuenta y seguridad" desc="Tu correo, cerrar sesión, eliminar cuenta" onClick={() => onOpen("cuenta")} />
           <SRow icon="lock" title="Privacidad" desc="Última conexión, bloqueos, mensajes temporales" onClick={() => onOpen("privacidad")} />
-          <SRow icon="users" title="Listas" desc="Administrar personas y grupos" onClick={() => onOpen("listas")} />
+          <SRow icon="users" title="Listas" desc="Administrar amigos y grupos" onClick={() => onOpen("listas")} />
         </SGroup>
 
         <SGroup label="Personaliza tu app">
@@ -197,29 +197,29 @@ function Hub({ onOpen, onClose }: { onOpen: (s: Screen) => void; onClose: () => 
         <SGroup label="App">
           <SRow icon="calendar" title="Eventos" desc="Visualizar y administrar" badge={upcoming > 0 ? String(upcoming) : undefined} onClick={() => onOpen("eventos")} />
           <SRow icon="star" title="Destacados" desc="Mensajes guardados" badge={unreadStars > 0 ? String(unreadStars) : undefined} onClick={() => onOpen("destacados")} />
-          <SRow icon="database" title="Almacenamiento y datos" desc="Uso de red, descargas automáticas" onClick={() => onOpen("storage")} />
-          <SRow icon="qr" title="Dispositivos vinculados" desc="Usar Hey U! en otros dispositivos" onClick={() => onOpen("dispositivos")} />
-          <SRow icon="plug" title="Hey U! Connect" desc="Marketplaces y apps conectadas" onClick={() => onOpen("connect")} />
+          <SRow icon="database" title="Almacenamiento y datos" desc="Descargas automáticas y caché" onClick={() => onOpen("storage")} />
           <SRow icon="cake" title="Controles parentales" desc="Ajustes para tu familia" onClick={() => onOpen("parental")} />
           <SRow icon="shield" title="Permisos" desc="Cámara, micrófono, contactos y más" onClick={() => onOpen("permisos")} />
         </SGroup>
 
-        <SGroup label="Legal y ayuda">
+        <SGroup label="Guía y ayuda">
+          <SRow icon="help" title="Guía de la app" desc="Cómo armar tu feed, invitar amigos y usar todo" onClick={() => setGuideOpen(true)} />
           <SRow icon="file" title="Términos y condiciones" onClick={() => openLegal("terminos")} />
           <SRow icon="shield" title="Política de privacidad y datos" onClick={() => openLegal("privacidad")} />
           <SRow icon="info" title="Permisos del dispositivo" onClick={() => openLegal("permisos")} />
           <SRow icon="help" title="Ayuda y soporte" onClick={() => onOpen("ayuda")} />
         </SGroup>
 
-        <SRow icon="refresh" title="Reiniciar datos de la demo" danger onClick={() => setResetOpen(true)} />
-        <p className="text-center text-[11px] text-dim mt-4">Hey U! v1.0 · Cuenta verificada por SMS · 18+</p>
+        <SRow icon="logout" title="Cerrar sesión" desc="Tu cuenta queda guardada en la nube" danger onClick={() => setLogoutOpen(true)} />
+        <p className="text-center text-[11px] text-dim mt-4">Hey U! v2.0 · Cuentas reales en la nube · 18+</p>
       </div>
 
-      <Modal open={resetOpen} onClose={() => setResetOpen(false)} title="Reiniciar datos">
-        <p className="text-sm text-dim">Esto borra tus chats, estados, eventos, pedidos y configuración de la demo, y regresa a la pantalla de registro. ¿Continuar?</p>
+      <GuideScreen open={guideOpen} onClose={() => setGuideOpen(false)} />
+      <Modal open={logoutOpen} onClose={() => setLogoutOpen(false)} title="Cerrar sesión">
+        <p className="text-sm text-dim">Tu cuenta y tus chats quedan guardados; podrás entrar de nuevo con tu correo y contraseña.</p>
         <div className="grid grid-cols-2 gap-2 mt-4">
-          <button onClick={() => setResetOpen(false)} className="bg-surface2 border border-line rounded-2xl py-3 text-sm font-semibold">Cancelar</button>
-          <button onClick={() => { setSettingsOpen(false); resetApp(); }} className="bg-rose-500 text-white rounded-2xl py-3 text-sm font-bold">Reiniciar</button>
+          <button onClick={() => setLogoutOpen(false)} className="bg-surface2 border border-line rounded-2xl py-3 text-sm font-semibold">Cancelar</button>
+          <button onClick={() => { setSettingsOpen(false); void logout(); }} className="bg-rose-500 text-white rounded-2xl py-3 text-sm font-bold">Cerrar sesión</button>
         </div>
       </Modal>
     </>
@@ -228,31 +228,30 @@ function Hub({ onOpen, onClose }: { onOpen: (s: Screen) => void; onClose: () => 
 
 // ============ Cuenta y seguridad ============
 function Cuenta({ onOpen }: { onOpen: (s: Screen) => void }) {
-  const { s, toast, setSettingsOpen, resetApp } = useStore();
-  const [secNotif, setSecNotif] = useState(true);
-  const [twoStep, setTwoStep] = useState(false);
+  const { s, deleteAccount, setSettingsOpen } = useStore();
   const [delOpen, setDelOpen] = useState(false);
   return (
     <>
-      <SGroup label="Seguridad">
-        <ToggleRow icon="bell" title="Notificaciones de seguridad" desc="Aviso cuando se registra tu cuenta en otro dispositivo" on={secNotif} onChange={setSecNotif} />
-        <ToggleRow icon="lock" title="Verificación en dos pasos" desc="PIN de 6 dígitos para restaurar tu cuenta" on={twoStep} onChange={(v) => { setTwoStep(v); if (v) toast("Verificación en dos pasos activada"); }} />
-        <SRow icon="qr" title="Solicitar información de la cuenta" desc="Reporte con tus datos y actividad" onClick={() => onOpen("info-cuenta")} />
+      <SGroup label="Tu cuenta">
+        <SRow icon="at" title="Correo de la cuenta" desc={s.email || "—"} />
+        {s.phone && <SRow icon="phone" title="Teléfono" desc={s.phone} />}
+        <SRow icon="user" title="Tu ID" desc={`@${s.me.handle.replace("@", "")} · código de invitación: ${s.me.inviteCode ?? "—"}`} />
       </SGroup>
-      <SGroup label="Teléfono">
-        <SRow icon="phone" title="Cambiar número" desc={`Actual: ${s.phone || "—"} · se reenviará un SMS de verificación`} onClick={() => onOpen("numero")} />
+      {phoneReady() && (
+        <SGroup label="Teléfono">
+          <SRow icon="phone" title="Cambiar número" desc={`Actual: ${s.phone || "—"}`} onClick={() => onOpen("numero")} />
+        </SGroup>
+      )}
+      <SGroup label="Sesión">
+        <SRow icon="trash" title="Eliminar mi cuenta" desc="Borra tu perfil, tus chats y tus publicaciones" danger onClick={() => setDelOpen(true)} />
       </SGroup>
-      <SGroup label="Accesos">
-        <SRow icon="globe" title="Hey U! Web" desc="Cerrar sesión en la computadora" onClick={() => { setWebLinked(false); toast("Sesión de Hey U! Web cerrada"); }} />
-        <SRow icon="trash" title="Eliminar mi cuenta" desc="Borra tu perfil, chats y copias de seguridad" danger onClick={() => setDelOpen(true)} />
-      </SGroup>
-      <p className="text-[11px] text-dim mt-4 px-1">Cuenta creada el {s.registeredAt ? new Date(s.registeredAt).toLocaleDateString("es-MX", { day: "numeric", month: "long", year: "numeric" }) : "—"} · Número verificado por SMS.</p>
+      <p className="text-[11px] text-dim mt-4 px-1">Cuenta creada el {s.registeredAt ? new Date(s.registeredAt).toLocaleDateString("es-MX", { day: "numeric", month: "long", year: "numeric" }) : "—"} · Protegida por Firebase Auth.</p>
 
       <Modal open={delOpen} onClose={() => setDelOpen(false)} title="Eliminar cuenta">
-        <p className="text-sm text-dim">Esto borrará tus chats, estados, eventos, pedidos y tu perfil de la demo. La acción no se puede deshacer.</p>
+        <p className="text-sm text-dim">Esto borrará tu perfil, tus chats, tus publicaciones y tu cuenta de la nube. La acción no se puede deshacer.</p>
         <div className="grid grid-cols-2 gap-2 mt-4">
           <button onClick={() => setDelOpen(false)} className="bg-surface2 border border-line rounded-2xl py-3 text-sm font-semibold">Cancelar</button>
-          <button onClick={() => { setSettingsOpen(false); resetApp(); }} className="bg-rose-500 text-white rounded-2xl py-3 text-sm font-bold">Eliminar todo</button>
+          <button onClick={() => { setSettingsOpen(false); void deleteAccount(); }} className="bg-rose-500 text-white rounded-2xl py-3 text-sm font-bold">Eliminar todo</button>
         </div>
       </Modal>
     </>
@@ -260,10 +259,8 @@ function Cuenta({ onOpen }: { onOpen: (s: Screen) => void }) {
 }
 
 function CambiarNumero() {
-  const { s, changeNumber, toast } = useStore();
+  const { toast } = useStore();
   const [num, setNum] = useState("");
-  const [codeSent, setCodeSent] = useState(false);
-  const [code, setCode] = useState("");
   const digits = num.replace(/\D/g, "");
   const fmt = (v: string) => {
     const d = v.replace(/\D/g, "").slice(0, 10);
@@ -271,44 +268,32 @@ function CambiarNumero() {
   };
   return (
     <>
-      <p className="text-sm text-dim mt-3 px-1">Tu número actual es <b className="text-ink">{s.phone || "—"}</b>. Al cambiarlo, tus contactos verán el nuevo número y recibirás un SMS de verificación.</p>
-      <SGroup label="Nuevo número">
+      <p className="text-sm text-dim mt-3 px-1">La conexión de un número de teléfono a tu cuenta se hace durante el registro con SMS real. Cambiarlo después estará disponible cuando el administrador active el SMS de pago (Blaze).</p>
+      <SGroup label="Número que conectarías">
         <div className="flex items-center gap-2 p-3.5">
           <span className="bg-surface2 border border-line rounded-xl px-3 py-2.5 text-sm font-semibold flex items-center gap-1.5 shrink-0">🇲🇽 +52</span>
           <input value={fmt(num)} onChange={(e) => setNum(e.target.value)} inputMode="numeric" placeholder="10 dígitos"
             className="flex-1 bg-surface2 border border-line rounded-xl px-3 py-2.5 outline-none text-sm" />
         </div>
       </SGroup>
-      {!codeSent ? (
-        <button disabled={digits.length !== 10} onClick={() => { setCodeSent(true); toast("SMS de verificación enviado"); }}
-          className="grad w-full text-white font-semibold rounded-2xl py-3 mt-5 disabled:opacity-40">Enviar código por SMS</button>
-      ) : (
-        <>
-          <SGroup label="Código recibido">
-            <input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} inputMode="numeric" placeholder="6 dígitos"
-              className="w-full bg-transparent outline-none text-lg font-bold tracking-widest p-3.5 text-center" />
-          </SGroup>
-          <button disabled={code.length !== 6} onClick={() => { changeNumber("+52 " + fmt(num)); }}
-            className="grad w-full text-white font-semibold rounded-2xl py-3 mt-5 disabled:opacity-40">Verificar y guardar</button>
-        </>
-      )}
+      <button disabled onClick={() => toast("Disponible al activar SMS en el plan Blaze")}
+        className="grad w-full text-white font-semibold rounded-2xl py-3 mt-5 disabled:opacity-40">Conectar número (próximamente)</button>
     </>
   );
 }
 
 function InfoCuenta() {
-  const { s } = useStore();
+  const { s, authUid } = useStore();
   const stats = [
-    ["Número", s.phone || "—"], ["Nombre", s.me.name || "—"], ["Usuario", s.me.handle],
-    ["Contactos", String(s.contacts.filter((c) => c.onHeyU).length)], ["Chats", String(s.chats.length)],
-    ["Grupos", String(s.chats.filter((c) => c.type === "group").length)], ["Eventos", String(s.events.length)],
-    ["Pedidos", String(s.orders.length)], ["Destacados", String(s.starred.length)],
-    ["Dispositivos", String(s.devices.length)], ["Apps conectadas", String(s.connectedApps.filter((a) => a.enabled).length)],
-    ["Llamadas API", String(s.apiCalls)],
+    ["Correo", s.email || "—"], ["Nombre", s.me.name || "—"], ["Usuario", "@" + s.me.handle.replace("@", "")],
+    ["Código de invitación", s.me.inviteCode ?? "—"],
+    ["Amigos conectados", String(s.contacts.filter((c) => c.onHeyU).length)], ["Chats", String(s.chats.length)],
+    ["Grupos", String(s.chats.filter((c) => c.type === "group").length)], ["Publicaciones", String(s.posts.filter((p) => p.userId === authUid).length)],
+    ["Destacados", String(s.starred.length)],
   ];
   return (
     <>
-      <p className="text-sm text-dim mt-3 px-1">Reporte de tu cuenta. Puedes solicitar una versión completa en PDF desde ayuda@heyu.app.</p>
+      <p className="text-sm text-dim mt-3 px-1">Resumen de tu cuenta en Hey U!.</p>
       <SGroup label="Datos de la cuenta">
         {stats.map(([k, v]) => <SRow key={k} icon="info" title={k} desc={v} />)}
       </SGroup>
@@ -391,7 +376,7 @@ function Bloqueados() {
 // ============ Listas (personas y grupos) ============
 function Listas() {
   const { s, blockContact, unblockContact, setPref, openChat, openChatId, chatOfContact, setSettingsOpen } = useStore();
-  const people = s.contacts.filter((c) => c.distanceKm === undefined || c.matched);
+  const people = s.contacts;
   const groups = s.chats.filter((c) => c.type === "group");
   const isFriend = (id: string) => s.prefs.closeFriends.includes(id);
   const [tab, setTab] = useState<"personas" | "grupos">("personas");
@@ -531,7 +516,7 @@ function Eventos() {
   const [time, setTime] = useState("21:00");
   const [place, setPlace] = useState("");
   const [invited, setInvited] = useState<string[]>([]);
-  const people = s.contacts.filter((c) => c.onHeyU && (c.distanceKm === undefined || c.matched));
+  const people = s.contacts.filter((c) => c.onHeyU);
   const create = () => {
     if (!title.trim()) return;
     addEvent({ title: title.trim(), date, time, place: place.trim() || "Por definir", invited });
@@ -660,14 +645,13 @@ function Storage() {
   const totalMb = sizes.reduce((acc, x) => acc + Number(x.mb), 0).toFixed(1);
   return (
     <>
-      <SGroup label="Uso de red">
-        <SRow icon="radio" title="Datos móviles usados (mes)" desc="246 MB · mensajes 12 MB · llamadas 210 MB" />
-        <SRow icon="zap" title="Ahorro de datos" desc="Reduce la calidad de videos y llamadas" right={<Toggle on={s.prefs.dataSaver} onChange={(v) => setPref({ dataSaver: v })} />} />
-      </SGroup>
       <SGroup label="Descargas automáticas">
         <ToggleRow icon="image" title="Fotos" on={s.prefs.autoDownloadPhotos} onChange={(v) => setPref({ autoDownloadPhotos: v })} />
         <ToggleRow icon="play" title="Videos" on={s.prefs.autoDownloadVideos} onChange={(v) => setPref({ autoDownloadVideos: v })} />
         <ToggleRow icon="file" title="Documentos" on={s.prefs.autoDownloadDocs} onChange={(v) => setPref({ autoDownloadDocs: v })} />
+      </SGroup>
+      <SGroup label="Ahorro de datos">
+        <ToggleRow icon="zap" title="Ahorro de datos" desc="Reduce la calidad de videos y llamadas" on={s.prefs.dataSaver} onChange={(v) => setPref({ dataSaver: v })} />
       </SGroup>
       <SGroup label="Multimedia">
         <ToggleRow icon="download" title="Guardar en el móvil" desc="Guarda en tu galería lo que envías y recibes" on={s.prefs.saveMedia} onChange={(v) => setPref({ saveMedia: v })} />
@@ -680,37 +664,6 @@ function Storage() {
         ))}
         <SRow icon="trash" title="Vaciar caché de videos" desc="Libera espacio sin borrar tus chats" danger onClick={() => toast("Caché vaciada: 38 MB liberados")} />
       </SGroup>
-    </>
-  );
-}
-
-// ============ Dispositivos vinculados ============
-function Dispositivos() {
-  const { s, removeDevice, toast } = useStore();
-  const [qrOpen, setQrOpen] = useState(false);
-  return (
-    <>
-      <p className="text-sm text-dim mt-3 px-1">Usa Hey U! en tu computadora escaneando el código QR con la app de tu celular (estilo WhatsApp Web). Tus contactos viven en tu móvil.</p>
-      <SGroup label="Sesiones activas">
-        {s.devices.map((d) => (
-          <SRow key={d.id} icon={d.current ? "phone" : "globe"} title={d.name} desc={`${d.platform} · ${d.location} · ${d.lastActive}`}
-            right={d.current
-              ? <span className="text-[11px] font-bold text-emerald-400">Actual</span>
-              : <button onClick={() => removeDevice(d.id)} className="text-[11px] font-semibold rounded-full px-3 py-1.5 bg-rose-500/10 text-rose-400 border border-rose-500/30">Cerrar sesión</button>} />
-        ))}
-      </SGroup>
-      <button onClick={() => setQrOpen(true)} className="grad w-full text-white font-semibold rounded-2xl py-3 mt-4 flex items-center justify-center gap-2">
-        <Icon name="qr" size={18} /> Vincular un dispositivo nuevo
-      </button>
-      <div className="mt-4"><LinkDevicesCard /></div>
-      <Modal open={qrOpen} onClose={() => setQrOpen(false)} title="Escanear desde la computadora">
-        <p className="text-sm text-dim">1. Abre {APP_URL} en tu laptop o PC. 2. Aparecerá un código QR. 3. Escanéalo con esta app y aprueba la conexión.</p>
-        <div className="bg-white rounded-2xl p-3 mt-3 grid place-items-center">
-          <img src="/seed/qr-link.png" alt="QR de vinculación" width={190} height={190} />
-        </div>
-        <p className="text-[11px] text-dim mt-2 text-center">El QR de demo se aprueba desde Perfil → Dispositivos vinculados.</p>
-        <button onClick={() => { setQrOpen(false); toast("Puedes aprobar la conexión desde tu celular"); }} className="w-full mt-3 text-sm text-dim font-semibold py-2">Entendido</button>
-      </Modal>
     </>
   );
 }
@@ -819,52 +772,6 @@ function Permisos() {
   );
 }
 
-// ============ Hey U! Connect (marketplace) ============
-function Connect() {
-  const { s, toggleConnectedApp, regenApiKey, toast } = useStore();
-  const [showKey, setShowKey] = useState(false);
-  return (
-    <>
-      <div className="grad rounded-3xl p-4 mt-4 text-white">
-        <p className="font-bold text-sm flex items-center gap-2"><Icon name="plug" size={16} /> Hey U! Connect</p>
-        <p className="text-[12px] mt-1 opacity-90">Conecta tu cuenta con marketplaces y apps externas que quieran usar los servicios de Hey U!: publicar productos, recibir pedidos desde tus canales y automatizar mensajes.</p>
-      </div>
-      <SGroup label="Credenciales de API">
-        <SRow icon="key" title="API key" desc={showKey ? s.apiKey : "huk_live_••••••••••••" + s.apiKey.slice(-4)}
-          right={
-            <span className="flex gap-1.5">
-              <IconButton name="eye" size={16} onClick={() => setShowKey(!showKey)} label="Mostrar" />
-              <IconButton name="copy" size={16} onClick={() => { try { navigator.clipboard?.writeText(s.apiKey); } catch { /* sin portapapeles */ } toast("API key copiada"); }} label="Copiar" />
-            </span>
-          } />
-        <SRow icon="switch" title="Regenerar API key" desc="Invalida la anterior (por si se compartió)" onClick={regenApiKey} />
-        <SRow icon="link" title="Webhook de eventos" desc={`${APP_URL}/api/hook/{tu_id}`} />
-        <SRow icon="radio" title="Llamadas este mes" desc={`${s.apiCalls.toLocaleString("es-MX")} · límite del plan gratuito: 10,000`} />
-      </SGroup>
-      <SGroup label="Apps y marketplaces">
-        {s.connectedApps.map((a) => (
-          <SRow key={a.id} icon="store" title={a.name} desc={`${a.category} · ${a.perms}`}
-            right={
-              <span className="flex items-center gap-2 shrink-0">
-                <span className="w-7 h-7 rounded-lg grid place-items-center text-[10px] font-bold" style={{ background: a.color, color: a.color === "#010101" || a.color === "#ffe600" ? "#111" : "#fff" }}>
-                  {a.name.slice(0, 2)}
-                </span>
-                <Toggle on={a.enabled} onChange={() => toggleConnectedApp(a.id)} />
-              </span>
-            } />
-        ))}
-      </SGroup>
-      <SGroup label="Documentación rápida">
-        <SRow icon="file" title="POST /v1/products" desc="Publica un producto en un canal de ventas" />
-        <SRow icon="send" title="POST /v1/messages" desc="Envía mensajes como tu canal (con permiso)" />
-        <SRow icon="database" title="GET /v1/orders" desc="Lee los pedidos de tu HeyStore" />
-        <SRow icon="help" title="¿Quieres integrar tu app?" desc="Escribe a developers@heyu.app y te enviamos el kit de SDK"
-          onClick={() => toast("Solicitud enviada a developers@heyu.app")} />
-      </SGroup>
-    </>
-  );
-}
-
 // ============ Destacados ============
 function Destacados() {
   const { s, unstarMsg, toast } = useStore();
@@ -886,11 +793,11 @@ function Destacados() {
 function Ayuda() {
   const { s, toast } = useStore();
   const faqs: [string, string][] = [
-    ["¿Cómo registro mi cuenta?", "Solo necesitas tu número de celular: lo verificamos con un código SMS al instalar la app."],
-    ["¿Por qué se pide la ubicación?", "Una sola vez al registrarte, para mostrarte gente cerca. Después puedes desactivarla en Permisos."],
-    ["¿Cómo invito a un amigo?", "En Nuevo chat verás tus contactos sin la app; toca Invitar y se envía un SMS con el enlace de descarga."],
-    ["¿Cómo uso Hey U! en mi computadora?", "Abre la web en tu PC, escanea el código QR con la app del celular y aprueba la conexión en Dispositivos vinculados."],
-    ["¿Funciona sin internet?", "No. Hey U! necesita internet o datos móviles para mensajería, llamadas y canales."],
+    ["¿Cómo registro mi cuenta?", "Con tu correo y una contraseña (gratis, sin tarjeta) o con tu número de teléfono si el SMS real está activado. Todo queda protegido en la nube."],
+    ["¿Cómo invito a un amigo?", "En Nuevo chat › Invitar amigos. El enlace lleva tu código personal: cuando entre, quedarán conectados automáticamente y aparecerán en Chats."],
+    ["¿Cómo armo mi feed?", "Publica en Feed › «¿Qué estás pensando?» con foto o texto. Tus amigos verán tus publicaciones al instante y podrán dar me gusta y comentar."],
+    ["¿Cómo uso Hey U! en mi computadora?", "Abre la misma página en tu PC y entra con tu mismo correo y contraseña: verás tus chats, tu feed y tus canales en grande."],
+    ["¿Dónde está la guía completa?", "En Perfil › Guía de la app, o en Ajustes › Guía de la app. Ahí están los pasos de cada función."],
     ["¿Es para mayores de edad?", "Sí, solo para mayores de 18 años. Para tu familia puedes activar Controles Parentales."],
   ];
   return (
@@ -900,11 +807,10 @@ function Ayuda() {
       </SGroup>
       <SGroup label="Contacto">
         <SRow icon="help" title="soporte@heyu.app" desc="Respondemos en menos de 24 h" onClick={() => toast("Abre tu correo y escribe a soporte@heyu.app")} />
-        <SRow icon="globe" title={APP_URL.replace("https://", "")} desc="Instala la app desde esta página" />
       </SGroup>
       <div className="flex flex-col items-center mt-6 gap-2 opacity-80">
         <HeyULogo size={40} />
-        <p className="text-[11px] text-dim">Hey U! v1.0 · Chatea, comparte, vende y vive · Hecho en México</p>
+        <p className="text-[11px] text-dim">Hey U! v2.0 · Chatea, comparte y vive · Hecho en México</p>
       </div>
     </>
   );

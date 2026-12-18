@@ -4,24 +4,25 @@ import React, { useState } from "react";
 import { useStore } from "./store";
 import { Avatar, IconButton, Modal, PrimaryButton, Sheet, Toggle } from "./ui";
 import { Icon } from "./icons";
-import { ACCENTS, gradCss } from "./data";
-import { LinkDevicesCard } from "./link";
+import { ACCENTS } from "./data";
+import { GuideScreen } from "./guide";
 
 export function ProfileSheet() {
-  const { s, profileOpen, setProfileOpen, setSettingsOpen, updateMe, setAccent, openCamera, chatOfContact, openChat, askInstall, deferredInstall, resetApp, toast, closeCamera } = useStore();
+  const { s, authUid, profileOpen, setProfileOpen, setSettingsOpen, updateMe, setAccent, openCamera, chatOfContact, openChat, askInstall, deferredInstall, logout, toast, closeCamera } = useStore();
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(s.me.name);
   const [status, setStatus] = useState(s.me.status);
   const [notif, setNotif] = useState(true);
   const [dataSaver, setDataSaver] = useState(false);
-  const [resetOpen, setResetOpen] = useState(false);
+  const [logoutOpen, setLogoutOpen] = useState(false);
   const [iosHelp, setIosHelp] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
 
   const isStandalone = typeof window !== "undefined" && window.matchMedia?.("(display-mode: standalone)").matches;
   const isIOS = typeof navigator !== "undefined" && /iphone|ipad|ipod/i.test(navigator.userAgent);
 
-  const contacts = s.contacts.filter((c) => c.distanceKm === undefined || c.matched);
-  const myStories = s.stories.find((st) => st.userId === "me")?.items.length ?? 0;
+  const contacts = s.contacts.filter((c) => c.onHeyU);
+  const myStories = s.stories.find((st) => st.userId === authUid)?.items.length ?? 0;
 
   return (
     <>
@@ -42,15 +43,15 @@ export function ProfileSheet() {
           </p>
           <p className="text-sm text-dim">{s.me.status}</p>
           <p className="text-xs text-dim mt-1 flex items-center gap-1">
-            <Icon name="phone" size={12} /> {s.phone || "+52 55 0000 0000"}
+            <Icon name="at" size={12} /> {s.email || s.phone || "Cuenta Hey U!"}
           </p>
           <p className="text-xs text-dim mt-0.5 flex items-center gap-1">
-            <Icon name="at" size={12} /> Hey U ID: @{s.me.handle.replace("@", "")}
+            <Icon name="phone" size={12} /> Hey U ID: @{s.me.handle.replace("@", "")}
           </p>
           <div className="grid grid-cols-3 gap-2 w-full mt-5">
             <StatBox icon="chat" value={s.chats.length} label="Chats" />
             <StatBox icon="status" value={myStories} label="Estados" />
-            <StatBox icon="home" value={s.posts.filter((p) => p.userId === "me").length} label="Publicaciones" />
+            <StatBox icon="home" value={s.posts.filter((p) => p.userId === authUid).length} label="Publicaciones" />
           </div>
         </div>
 
@@ -73,7 +74,18 @@ export function ProfileSheet() {
           <span className="w-9 h-9 rounded-xl grad grid place-items-center text-white shrink-0"><Icon name="settings" size={18} /></span>
           <span className="flex-1">
             <span className="block text-sm font-semibold">Ajustes</span>
-            <span className="block text-[11px] text-dim">Cuenta, privacidad, apariencia, eventos, permisos y más</span>
+            <span className="block text-[11px] text-dim">Cuenta, privacidad, apariencia, permisos y más</span>
+          </span>
+          <Icon name="right" size={16} className="text-dim" />
+        </button>
+
+        {/* Guía de la app */}
+        <button onClick={() => { setProfileOpen(false); setGuideOpen(true); }}
+          className="w-full mt-2 flex items-center gap-3 bg-surface2 border border-line rounded-3xl p-3.5 text-left hover:bg-white/5 transition">
+          <span className="w-9 h-9 rounded-xl bg-white/5 grid place-items-center text-dim shrink-0"><Icon name="help" size={18} /></span>
+          <span className="flex-1">
+            <span className="block text-sm font-semibold">Guía de la app</span>
+            <span className="block text-[11px] text-dim">Cómo armar tu feed, invitar amigos y usar todo</span>
           </span>
           <Icon name="right" size={16} className="text-dim" />
         </button>
@@ -102,12 +114,12 @@ export function ProfileSheet() {
           </Row>
         </div>
 
-        {/* Dispositivos vinculados (Hey U! Web) */}
-        <LinkDevicesCard />
-
         {/* Contactos */}
-        <p className="text-xs font-bold text-dim uppercase tracking-wide mt-5 mb-2">Mis contactos ({contacts.length})</p>
+        <p className="text-xs font-bold text-dim uppercase tracking-wide mt-5 mb-2">Mis amigos ({contacts.length})</p>
         <div className="bg-surface2 border border-line rounded-3xl overflow-hidden">
+          {contacts.length === 0 && (
+            <p className="text-xs text-dim p-4">Aún no tienes amigos conectados. Cuando acepten tu invitación aparecerán aquí.</p>
+          )}
           {contacts.map((c) => (
             <button key={c.id} onClick={() => { const chat = chatOfContact(c.id); openChat(chat.id); setProfileOpen(false); }}
               className="w-full flex items-center gap-3 p-3 hover:bg-white/5 text-left border-b border-line last:border-0">
@@ -121,12 +133,14 @@ export function ProfileSheet() {
           ))}
         </div>
 
-        {/* Zona peligrosa + info */}
-        <button onClick={() => setResetOpen(true)} className="w-full mt-5 text-rose-400 font-semibold text-sm bg-rose-500/10 border border-rose-500/30 rounded-2xl py-3">
-          Reiniciar datos de la demo
+        {/* Cerrar sesión + info */}
+        <button onClick={() => setLogoutOpen(true)} className="w-full mt-5 text-rose-400 font-semibold text-sm bg-rose-500/10 border border-rose-500/30 rounded-2xl py-3">
+          Cerrar sesión
         </button>
-        <p className="text-center text-[11px] text-dim mt-4">Hey U! v0.1 · Prototipo funcional</p>
+        <p className="text-center text-[11px] text-dim mt-4">Hey U! v2.0 · Cuentas reales en la nube · 18+</p>
       </Sheet>
+
+      <GuideScreen open={guideOpen} onClose={() => setGuideOpen(false)} />
 
       {/* Editar perfil */}
       <Modal open={editing} onClose={() => setEditing(false)} title="Editar perfil">
@@ -158,12 +172,12 @@ export function ProfileSheet() {
         <PrimaryButton className="w-full mt-4" onClick={() => setIosHelp(false)}>Entendido</PrimaryButton>
       </Modal>
 
-      {/* Reiniciar */}
-      <Modal open={resetOpen} onClose={() => setResetOpen(false)} title="Reiniciar datos">
-        <p className="text-sm text-dim">Esto borra tus chats, estados, publicaciones y pedidos de esta demo y regresa a la pantalla de bienvenida. ¿Deseas continuar?</p>
+      {/* Cerrar sesión */}
+      <Modal open={logoutOpen} onClose={() => setLogoutOpen(false)} title="Cerrar sesión">
+        <p className="text-sm text-dim">Tu cuenta y tus chats quedan guardados en la nube; podrás entrar de nuevo con tu correo y contraseña.</p>
         <div className="grid grid-cols-2 gap-2 mt-4">
-          <button onClick={() => setResetOpen(false)} className="bg-surface2 border border-line rounded-2xl py-3 text-sm font-semibold">Cancelar</button>
-          <button onClick={() => { setResetOpen(false); resetApp(); }} className="bg-rose-500 text-white rounded-2xl py-3 text-sm font-bold">Reiniciar</button>
+          <button onClick={() => setLogoutOpen(false)} className="bg-surface2 border border-line rounded-2xl py-3 text-sm font-semibold">Cancelar</button>
+          <button onClick={() => { setLogoutOpen(false); void logout(); }} className="bg-rose-500 text-white rounded-2xl py-3 text-sm font-bold">Cerrar sesión</button>
         </div>
       </Modal>
     </>

@@ -21,19 +21,22 @@ declare global {
 }
 
 // Enlace para invitar: usa el dominio donde la app esté publicada
-export function inviteLink(): string {
+// y lleva el código personal del usuario para conectarlos automáticamente
+export function inviteLink(inviteCode?: string): string {
   try {
     const o = window.location.origin;
-    if (o.startsWith("http") && !o.includes("localhost")) return o;
-  } catch { /* sin ventana */ }
-  return APP_URL;
+    const base = o.startsWith("http") && !o.includes("localhost") ? o : APP_URL;
+    return inviteCode ? `${base}?inv=${inviteCode}` : base;
+  } catch { /* sin ventana */
+    return inviteCode ? `${APP_URL}?inv=${inviteCode}` : APP_URL;
+  }
 }
 
-export function inviteText(name?: string): string {
-  const url = inviteLink();
+export function inviteText(name?: string, inviteCode?: string): string {
+  const url = inviteLink(inviteCode);
   return name
-    ? `¡Hola ${name}! Únete a mí en Hey U!, la app para chatear, llamar y compartir con tus contactos. Descárgala aquí: ${url}`
-    : `¡Únete a mí en Hey U!, la app para chatear, llamar y compartir con tus contactos. Descárgala aquí: ${url}`;
+    ? `¡Hola ${name}! Únete a mí en Hey U!, la app para chatear, llamar y compartir con tus contactos. Entra con este enlace: ${url}`
+    : `¡Únete a mí en Hey U!, la app para chatear, llamar y compartir con tus contactos. Entra con este enlace: ${url}`;
 }
 
 const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent);
@@ -67,19 +70,20 @@ interface Invitable { key: string; name: string; phone: string; done: boolean }
 const digits = (p: string) => p.replace(/\D/g, "");
 
 export function InviteModal({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { s, addImportedContacts, toast } = useStore();
+  const { s, addImportedContacts, checkContactsOnHeyU, toast } = useStore();
   const [picked, setPicked] = useState<Invitable[]>([]);
   const [manualName, setManualName] = useState("");
   const [manualTel, setManualTel] = useState("");
   const pickerOk = typeof navigator !== "undefined" && !!navigator.contacts;
-  const link = inviteLink();
+  const link = inviteLink(s.me.inviteCode);
+  const myCode = s.me.inviteCode;
 
   const markDone = (key: string) =>
     setPicked((prev) => prev.map((x) => (x.key === key ? { ...x, done: true } : x)));
 
   const copyLink = async () => {
     try {
-      await navigator.clipboard?.writeText(inviteText());
+      await navigator.clipboard?.writeText(inviteText(undefined, myCode));
       toast("Invitación copiada: pégala en cualquier chat");
     } catch {
       toast("No se pudo copiar automáticamente");
@@ -112,6 +116,9 @@ export function InviteModal({ open, onClose }: { open: boolean; onClose: () => v
       if (newOnes.length > 0) {
         addImportedContacts(newOnes);
         toast(`${newOnes.length} contacto${newOnes.length === 1 ? "" : "s"} añadido${newOnes.length === 1 ? "" : "s"} a Hey U!`);
+        // ¿Alguno ya tiene la app? Se conectan automáticamente
+        const found = await checkContactsOnHeyU(newOnes);
+        if (found > 0) toast(`${found} ya ${found === 1 ? "está" : "están"} en Hey U! · ya pueden chatear`);
       } else {
         toast("Esos contactos ya estaban en la app");
       }
@@ -133,12 +140,13 @@ export function InviteModal({ open, onClose }: { open: boolean; onClose: () => v
         : [...prev, { key: k, name: manualName.trim() || tel, phone: tel, done: false }],
     );
     addImportedContacts([{ name: manualName.trim(), phone: tel }]);
+    void checkContactsOnHeyU([{ name: manualName.trim(), phone: tel }]);
     setManualName("");
     setManualTel("");
   };
 
   const shareAll = async () => {
-    const text = inviteText();
+    const text = inviteText(undefined, myCode);
     if (navigator.share) {
       try {
         await navigator.share({ title: "Hey U!", text });
@@ -214,7 +222,7 @@ export function InviteModal({ open, onClose }: { open: boolean; onClose: () => v
               ) : (
                 <span className="flex gap-1.5 shrink-0">
                   <a
-                    href={smsHref(p.phone, inviteText(p.name.split(" ")[0]))}
+                    href={smsHref(p.phone, inviteText(p.name.split(" ")[0], myCode))}
                     onClick={() => markDone(p.key)}
                     className="text-[11px] font-bold rounded-full px-3 py-1.5 text-white active:scale-95 transition"
                     style={{ background: "var(--accent)" }}
@@ -222,7 +230,7 @@ export function InviteModal({ open, onClose }: { open: boolean; onClose: () => v
                     SMS
                   </a>
                   <a
-                    href={waHref(p.phone, inviteText(p.name.split(" ")[0]))}
+                    href={waHref(p.phone, inviteText(p.name.split(" ")[0], myCode))}
                     target="_blank"
                     rel="noreferrer"
                     onClick={() => markDone(p.key)}

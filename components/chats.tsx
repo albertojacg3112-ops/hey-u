@@ -5,13 +5,13 @@ import { useStore } from "./store";
 import type { Chat, Contact, ID, Message } from "./types";
 import { Avatar, EmptyState, GroupAvatar, IconButton, MapPreview, Modal, Sheet, useEscape } from "./ui";
 import { Icon, HeyUBubble } from "./icons";
-import { dayLabel, fmtClock, fmtDayTime, fileSizeStr, gradCss, money, timeAgo } from "./data";
+import { dayLabel, fmtClock, fmtDayTime, fileSizeStr, gradCss, timeAgo } from "./data";
 import { WALLPAPERS, chatStyleClass } from "./theme";
 import { ContactInfo, GroupInfo } from "./contact-info";
 import { InviteModal, inviteText, smsHref } from "./invite";
 
 function lastTime(chat: Chat): number {
-  return chat.messages[chat.messages.length - 1]?.time ?? 0;
+  return chat.lastTime ?? chat.messages[chat.messages.length - 1]?.time ?? 0;
 }
 
 // ============ Lista de chats ============
@@ -47,7 +47,17 @@ export function ChatList() {
       </div>
 
       <div className="flex-1 overflow-y-auto pb-28">
-        {filtered.length === 0 && <EmptyState icon="chat" title="Sin chats" desc="Inicia una conversación con tus contactos" />}
+        {filtered.length === 0 && (
+          <div className="px-4">
+            <div className="rounded-3xl border border-line bg-surface p-5">
+              <EmptyState icon="chat" title="Sin chats todavía" desc="Invita a tus amigos: cuando entren con tu enlace quedarán conectados y aparecerán aquí" />
+              <button onClick={() => setInviteOpen(true)}
+                className="grad w-full text-white font-semibold rounded-2xl py-3 flex items-center justify-center gap-2 active:scale-[.98] transition">
+                <Icon name="users" size={17} /> Invitar amigos
+              </button>
+            </div>
+          </div>
+        )}
         {filtered.map((chat) => {
           const last = chat.messages[chat.messages.length - 1];
           const title = chat.type === "group" ? chat.name ?? "Grupo" : s.contacts.find((c) => c.id === chat.members[0])?.name ?? "Chat";
@@ -82,7 +92,7 @@ export function ChatList() {
                 </div>
               </div>
               <div className="flex flex-col items-end gap-1.5 shrink-0">
-                <span className="text-xs text-dim">{last ? fmtDayTime(last.time) : ""}</span>
+                <span className="text-xs text-dim">{last ? fmtDayTime(last.time) : chat.lastTime ? fmtDayTime(chat.lastTime) : ""}</span>
                 {chat.unread > 0 && (
                   <span className="min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold text-white grid place-items-center" style={{ background: "var(--accent)" }}>
                     {chat.unread}
@@ -115,11 +125,14 @@ export function ChatList() {
 }
 
 function PreviewText({ chat }: { chat: Chat }) {
-  const { s } = useStore();
+  const { s, authUid } = useStore();
   const last = chat.messages[chat.messages.length - 1];
-  if (!last) return <span className="truncate">Escribe tu primer mensaje</span>;
+  if (!last) {
+    if (chat.lastText) return <span className="truncate">{chat.lastText}</span>;
+    return <span className="truncate">Escribe tu primer mensaje</span>;
+  }
   const prefix = chat.type === "group"
-    ? `${s.contacts.find((c) => c.id === last.from)?.name?.split(" ")[0] ?? (last.from === "me" ? "Tú" : "Miembro")}: `
+    ? `${s.contacts.find((c) => c.id === last.from)?.name?.split(" ")[0] ?? (last.from === authUid ? "Tú" : "Miembro")}: `
     : "";
   const byKind: Record<string, string> = {
     image: "Foto", video: "Video", audio: "Nota de voz", file: "Archivo",
@@ -128,7 +141,7 @@ function PreviewText({ chat }: { chat: Chat }) {
   const text = last.kind === "text" ? last.text ?? "" : byKind[last.kind] ?? last.kind;
   return (
     <>
-      {last.from === "me" && <Icon name="checkCheck" size={13} className={last.status === "read" ? "text-sky-400 shrink-0" : "shrink-0"} />}
+      {last.from === authUid && <Icon name="checkCheck" size={13} className={last.status === "read" ? "text-sky-400 shrink-0" : "shrink-0"} />}
       <span className="truncate">{prefix}{text}</span>
     </>
   );
@@ -137,8 +150,9 @@ function PreviewText({ chat }: { chat: Chat }) {
 // ============ Seleccionar contacto para nuevo chat ============
 function NewChatSheet({ open, onClose, onOpenGroup, onOpenInvite }: { open: boolean; onClose: () => void; onOpenGroup: () => void; onOpenInvite: () => void }) {
   const { s, toast } = useStore();
-  const contacts = s.contacts.filter((c) => c.distanceKm === undefined || c.matched);
+  const contacts = s.contacts;
   const withoutApp = contacts.filter((c) => !c.onHeyU);
+  const withApp = contacts.filter((c) => c.onHeyU);
   const invite = (c: Contact) => {
     try { window.open(smsHref(c.phone ?? "", inviteText(c.name.split(" ")[0])), "_self"); } catch { /* no soportado */ }
     toast(`Invitación por SMS lista para ${c.name.split(" ")[0]}`);
@@ -175,8 +189,9 @@ function NewChatSheet({ open, onClose, onOpenGroup, onOpenInvite }: { open: bool
           ))}
         </div>
       )}
-      <p className="text-xs font-bold text-dim uppercase tracking-wide mt-3 mb-1 px-3">Tus contactos</p>
-      {contacts.map((c) => <ContactRow key={c.id} contact={c} onSelect={onClose} />)}
+      <p className="text-xs font-bold text-dim uppercase tracking-wide mt-3 mb-1 px-3">Tus amigos en Hey U!</p>
+      {withApp.length === 0 && <p className="text-xs text-dim px-3 pb-2">Aún no tienes amigos conectados. Invita a tu banda arriba; quedarán listos aquí para chatear.</p>}
+      {withApp.map((c) => <ContactRow key={c.id} contact={c} onSelect={onClose} />)}
     </Sheet>
   );
 }
@@ -207,14 +222,19 @@ function GroupCreator({ open, onClose }: { open: boolean; onClose: () => void })
   const { s, createGroup, openChat, toast } = useStore();
   const [name, setName] = useState("");
   const [sel, setSel] = useState<ID[]>([]);
-  const contacts = s.contacts.filter((c) => c.distanceKm === undefined || c.matched);
+  const [busy, setBusy] = useState(false);
+  const contacts = s.contacts.filter((c) => c.onHeyU);
   const close = () => { setName(""); setSel([]); onClose(); };
-  const create = () => {
-    if (!name.trim() || sel.length === 0) return;
-    const id = createGroup(name.trim(), sel);
-    openChat(id);
-    toast("Grupo creado");
-    close();
+  const create = async () => {
+    if (!name.trim() || sel.length === 0 || busy) return;
+    setBusy(true);
+    try {
+      const id = await createGroup(name.trim(), sel);
+      if (id) { openChat(id); close(); }
+    } catch {
+      toast("No se pudo crear el grupo");
+    }
+    setBusy(false);
   };
   return (
     <Modal open={open} onClose={close} title="Crear grupo">
@@ -239,17 +259,18 @@ function GroupCreator({ open, onClose }: { open: boolean; onClose: () => void })
           </button>
         ))}
       </div>
-      <button onClick={create} disabled={!name.trim() || sel.length === 0}
+      <button onClick={() => void create()} disabled={!name.trim() || sel.length === 0 || busy}
         className="grad w-full text-white font-semibold rounded-2xl py-3 mt-4 disabled:opacity-40">
-        Crear grupo con {sel.length} {sel.length === 1 ? "participante" : "participantes"}
+        {busy ? "Creando…" : `Crear grupo con ${sel.length} ${sel.length === 1 ? "participante" : "participantes"}`}
       </button>
+      {contacts.length === 0 && <p className="text-[11px] text-dim mt-2 text-center">Necesitas amigos conectados para crear un grupo. Invítalos primero.</p>}
     </Modal>
   );
 }
 
 // ============ Vista de conversación ============
 export function ChatView({ chatId }: { chatId: ID }) {
-  const { s, openChat, contactById, chatTitle, sendMessage, markRead, reactMsg, setCall, openCamera, toast, typingChatId, starMsg, unblockContact, blockContact } = useStore();
+  const { s, openChat, contactById, chatTitle, sendMessage, markRead, reactMsg, setCall, openCamera, toast, starMsg, unblockContact, blockContact } = useStore();
   const chat = s.chats.find((c) => c.id === chatId);
   const [input, setInput] = useState("");
   const [attachOpen, setAttachOpen] = useState(false);
@@ -343,12 +364,12 @@ export function ChatView({ chatId }: { chatId: ID }) {
             : <GroupAvatar name={title} grad={["#8b5cf6", "#22d3ee"]} size={38} />}
           <div className="min-w-0">
             <p className="font-semibold text-sm truncate">{title}</p>
-            {isDm && typingChatId === chat.id ? (
-              <p className="text-[11px] font-semibold truncate" style={{ color: "var(--accent)" }}>escribiendo…</p>
+            {isDm && other?.online ? (
+              <p className="text-[11px] text-emerald-400 truncate">En línea</p>
             ) : (
               <p className="text-[11px] text-dim truncate">
                 {isDm
-                  ? other?.online ? "En línea" : `Visto ${other?.lastSeenMin ? timeAgo(Date.now() - other.lastSeenMin * 60000) : "hace un rato"}`
+                  ? `Visto ${other?.lastSeenMin ? timeAgo(Date.now() - other.lastSeenMin * 60000) : "hace un rato"}`
                   : `${chat.members.length + 1} participantes`}
               </p>
             )}
@@ -384,15 +405,6 @@ export function ChatView({ chatId }: { chatId: ID }) {
             </React.Fragment>
           );
         })}
-        {isDm && typingChatId === chat.id && !isBlocked && (
-          <div className="fadeup flex justify-start py-1">
-            <div className="bg-surface border border-line rounded-2xl rounded-bl-md px-4 py-3 flex items-center gap-1.5">
-              {[0, 1, 2].map((i) => (
-                <span key={i} className="typing-dot w-2 h-2 rounded-full" style={{ background: "var(--accent)", animationDelay: `${i * 0.18}s` }} />
-              ))}
-            </div>
-          </div>
-        )}
         <div ref={bottomRef} />
       </div>
 
@@ -500,8 +512,8 @@ export function ChatView({ chatId }: { chatId: ID }) {
   );
 }
 
-function StatusTicks({ msg }: { msg: Message }) {
-  if (msg.from !== "me") return null;
+function StatusTicks({ msg, mine }: { msg: Message; mine: boolean }) {
+  if (!mine) return null;
   return <Icon name="checkCheck" size={13} className={msg.status === "read" ? "text-sky-400 shrink-0" : "opacity-70 shrink-0"} />;
 }
 
@@ -510,8 +522,8 @@ function MessageBubble({ msg, chat, onOpenLightbox, onLongPress }: {
   onOpenLightbox: (m: Message) => void;
   onLongPress: (m: Message) => void;
 }) {
-  const { s, contactById, buyProduct, toast } = useStore();
-  const mine = msg.from === "me";
+  const { s, authUid, contactById } = useStore();
+  const mine = msg.from === authUid || (msg.from === "me" && !authUid);
   const author = contactById(msg.from);
   const pressTimer = useRef<number | null>(null);
 
@@ -529,7 +541,7 @@ function MessageBubble({ msg, chat, onOpenLightbox, onLongPress }: {
   const mediaTime = (
     <div className="flex items-center gap-1 justify-end mt-0.5">
       <span className="text-[10px] opacity-70">{new Date(msg.time).toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" })}</span>
-      <StatusTicks msg={msg} />
+      <StatusTicks msg={msg} mine={mine} />
     </div>
   );
 
@@ -637,21 +649,7 @@ function MessageBubble({ msg, chat, onOpenLightbox, onLongPress }: {
       );
       break;
     case "product":
-      body = (
-        <div className="w-[230px] rounded-2xl overflow-hidden bg-black/25">
-          <img src={msg.product?.image} alt={msg.product?.title} className="h-28 w-full object-cover" />
-          <div className="p-2.5">
-            <p className="text-sm font-semibold leading-tight">{msg.product?.title}</p>
-            <p className="text-base font-bold mt-0.5">{money(msg.product?.price ?? 0)}</p>
-            <button
-              onClick={(e) => { e.stopPropagation(); buyProduct("ch-store", msg.product?.id ?? ""); }}
-              className="bg-white text-black text-xs font-bold rounded-xl px-3 py-1.5 mt-2 w-full active:scale-95 transition">
-              Comprar ahora
-            </button>
-            {mediaTime}
-          </div>
-        </div>
-      );
+      body = null;
       break;
     default: body = null;
   }
@@ -695,13 +693,18 @@ function AttachmentSheet({ open, onClose, chatId, onOpenLocation }: {
   const onFiles = (e: React.ChangeEvent<HTMLInputElement>, kind: "media" | "file") => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 600_000) {
+      toast("Archivo demasiado grande para esta versión (máx ~600 KB)");
+      e.target.value = "";
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const uri = String(reader.result);
       if (kind === "media") {
         sendMessage(chatId, file.type.startsWith("video") ? { kind: "video", media: uri } : { kind: "image", media: uri });
       } else {
-        sendMessage(chatId, { kind: "file", file: { name: file.name, size: fileSizeStr(file.size), mime: file.type }, media: uri.startsWith("data:image") || uri.startsWith("data:video") ? uri : undefined });
+        sendMessage(chatId, { kind: "file", file: { name: file.name, size: fileSizeStr(file.size), mime: file.type }, media: uri.startsWith("data:image") ? uri : undefined });
       }
     };
     reader.readAsDataURL(file);
@@ -711,18 +714,12 @@ function AttachmentSheet({ open, onClose, chatId, onOpenLocation }: {
 
   const options = [
     { icon: "image", label: "Galería", color: "#8b5cf6", fn: () => mediaRef.current?.click() },
-    { icon: "camera", label: "Cámara", color: "#ec4899", fn: () => { onClose(); openCamera({ mode: "photo", allowSwitch: true, onCapture: (r) => { if (r.kind === "image") sendMessage(chatId, { kind: "image", media: r.src }); else sendMessage(chatId, { kind: "video", media: r.src, durationSec: r.durationSec }); } }); } },
+    { icon: "camera", label: "Cámara", color: "#ec4899", fn: () => { onClose(); openCamera({ mode: "photo", allowSwitch: true, onCapture: (r) => { if (r.kind === "image") sendMessage(chatId, { kind: "image", media: r.src }); else toast("Los videos en chats llegan pronto"); } }); } },
     { icon: "file", label: "Archivo", color: "#22d3ee", fn: () => fileRef.current?.click() },
     { icon: "pin", label: "Ubicación", color: "#22c55e", fn: () => { onClose(); onOpenLocation(); } },
-    { icon: "user", label: "Contacto", color: "#f97316", fn: () => {
+    { icon: "link", label: "Invitación", color: "#6366f1", fn: () => {
       onClose();
-      const c = { id: "mat", name: "Mateo Torres", handle: "@mateot" };
-      sendMessage(chatId, { kind: "contact", contactRef: c.id });
-      toast("Contacto compartido");
-    } },
-    { icon: "link", label: "Enlace", color: "#6366f1", fn: () => {
-      onClose();
-      sendMessage(chatId, { kind: "link", link: { url: "https://heyu.social/explorar", title: "Explorar Hey U!", desc: "Contenido recomendado para ti hoy" } });
+      sendMessage(chatId, { kind: "text", text: inviteText() });
     } },
   ];
 

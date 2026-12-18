@@ -1,20 +1,24 @@
-// Store global de Hey U!: estado, persistencia en localStorage y acciones
+// Store global de Hey U!: estado local (preferencias) + sincronización en
+// tiempo real con la nube (chats, feed, historias, canales y contactos reales).
 "use client";
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type {
-  ActiveCall, CallRecord, CaptureResult, Chat, Contact, EventItem, ID, Message, ParentalControls, Post, Prefs, State, Tab,
+  ActiveCall, CallRecord, CaptureResult, Chat, Comment, Contact, EventItem, ID, Message,
+  ParentalControls, Post, Prefs, State, Tab,
 } from "./types";
-import { GENERIC_REPLIES, REPLIES, SEED_VERSION, defaultStateExtras, seedState, uid } from "./data";
+import { SEED_VERSION, seedState, uid, GRADS } from "./data";
+import { fbConfigured } from "./firebase-config";
 import { THEMES, applyPrefs, playTone } from "./theme";
+import * as cloud from "./cloud";
 
-const LS_KEY = "heyu_state_v5";
+const LS_KEY = "heyu_state_v6";
 
 interface Toast { id: string; msg: string }
 
 interface CameraRequest {
   mode: "photo" | "video";
   allowSwitch?: boolean;
-  maxDurationSec?: number;   // límite de grabación (ej. 5s para estados)
+  maxDurationSec?: number;
   onCapture: (r: CaptureResult) => void;
 }
 
@@ -41,50 +45,52 @@ interface StoreCtx {
   setSettingsOpen: (b: boolean) => void;
   toasts: Toast[];
   toast: (msg: string) => void;
-  installPrompt: ((promptObj: { prompt: () => void }) => void) | null;
-  setInstallPrompt: (fn: ((promptObj: { prompt: () => void }) => void) | null) => void;
   deferredInstall: any;
   askInstall: () => void;
-  // acciones de datos
-  register: (data: { phone: string; name: string; permissions?: Partial<State["permissions"]> }) => void;
-  finishOnboarding: (name: string) => void;
+  authUid: string | null;
+  // cuenta
+  register: (data: { name: string; permissions?: Partial<State["permissions"]>; email?: string; phone?: string }) => Promise<void>;
+  loginExisting: (uidA: string, email?: string) => Promise<void>;
+  logout: () => Promise<void>;
+  deleteAccount: () => Promise<void>;
   updateMe: (patch: Partial<State["me"]>) => void;
   setAccent: (c: string) => void;
   setPref: (patch: Partial<Prefs>) => void;
   setPermission: (k: keyof State["permissions"], v: boolean) => void;
-  changeNumber: (phone: string) => void;
   acceptTerms: () => void;
+  setTourDone: () => void;
+  // contactos
   blockContact: (id: ID) => void;
   unblockContact: (id: ID) => void;
   addImportedContacts: (list: { name: string; phone: string }[]) => number;
+  checkContactsOnHeyU: (list: { name: string; phone: string }[]) => Promise<number>;
   addEvent: (ev: { title: string; date: string; time: string; place: string; invited: ID[] }) => ID;
   deleteEvent: (id: ID) => void;
   toggleGoing: (id: ID) => void;
-  removeDevice: (id: ID) => void;
-  toggleConnectedApp: (id: ID) => void;
-  regenApiKey: () => void;
+  // chats
   starMsg: (chatId: ID, msg: Message) => void;
   unstarMsg: (msgId: ID) => void;
   setParental: (patch: Partial<ParentalControls>) => void;
   contactById: (id: ID) => Contact | undefined;
   chatTitle: (chat: Chat) => string;
   chatOfContact: (contactId: ID) => Chat;
-  sendMessage: (chatId: ID, msg: Partial<Message>) => void;
+  sendMessage: (chatId: ID, msg: Partial<Message>) => Promise<void>;
   markRead: (chatId: ID) => void;
   reactMsg: (chatId: ID, msgId: ID, emoji: string) => void;
   deleteMsg: (chatId: ID, msgId: ID) => void;
-  createGroup: (name: string, memberIds: ID[]) => ID;
-  createChannel: (name: string, kind: "sales" | "video", description: string) => ID;
-  toggleJoinChannel: (id: ID) => void;
-  buyProduct: (channelId: ID, productId: ID) => void;
-  publishPost: (text: string, media?: string, mediaKind?: "image" | "video") => void;
+  createGroup: (name: string, memberIds: ID[]) => Promise<ID>;
+  // feed
+  publishPost: (text: string, media?: string, mediaKind?: "image" | "video") => Promise<void>;
   likePost: (id: ID) => void;
-  addComment: (postId: ID, text: string) => void;
-  addStoryItem: (item: { kind: "text" | "image" | "video"; src?: string; text?: string; bg?: string }) => void;
+  addComment: (postId: ID, text: string) => Promise<void>;
+  loadComments: (postId: ID) => void;
+  // historias
+  addStoryItem: (item: { kind: "text" | "image" | "video"; src?: string; text?: string; bg?: string }) => Promise<void>;
   markStorySeen: (userId: ID, itemId: ID) => void;
-  addCallRecord: (r: Omit<CallRecord, "id">) => void;
-  matchProfile: (contactId: ID) => void;
-  passProfile: (contactId: ID) => void;
+  // canales
+  createChannel: (name: string, description: string) => Promise<ID>;
+  toggleJoinChannel: (id: ID) => void;
+  postToChannel: (channelId: ID, text: string) => Promise<void>;
   resetApp: () => void;
 }
 
@@ -96,47 +102,7 @@ function loadState(): State {
       const raw = localStorage.getItem(LS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as State;
-        if (parsed && parsed.version === SEED_VERSION) {
-          // Asegura campos nuevos (ads) en estados guardados de la misma versión
-          if (!parsed.ads) parsed.ads = seedState().ads;
-          return parsed;
-        }
-      }
-      // Migración desde la versión 4: conserva todo y agrega la publicidad
-      const old4 = localStorage.getItem("heyu_state_v4");
-      if (old4) {
-        const prev = JSON.parse(old4) as any;
-        if (prev && prev.version === 4) {
-          const base = seedState();
-          const migrated: State = { ...base, ...prev, ads: base.ads } as State;
-          return migrated;
-        }
-      }
-      // Migración desde la versión 3: conserva chats y datos, agrega registro y preferencias
-      const old = localStorage.getItem("heyu_state_v3");
-      if (old) {
-        const prev = JSON.parse(old) as any;
-        if (prev && prev.version === 3) {
-          const base = seedState();
-          const migrated: State = {
-            ...base,
-            ...prev,
-            ...defaultStateExtras(),
-            version: SEED_VERSION,
-            phone: prev.phone ?? "+52 55 0000 0000",
-            verified: true,
-            acceptedTerms: true,
-            acceptedPrivacy: true,
-            ageConfirmed: true,
-            registeredAt: prev.registeredAt ?? Date.now(),
-            permissions: prev.permissions ?? { notifications: true, contacts: true, camera: true, microphone: true, photos: true, location: false },
-            prefs: { ...(base.prefs), ...(prev.prefs ?? {}) },
-          } as State;
-          migrated.events = base.events;
-          migrated.devices = base.devices;
-          migrated.connectedApps = base.connectedApps;
-          return migrated;
-        }
+        if (parsed && parsed.version === SEED_VERSION) return parsed;
       }
     } catch { /* usa semilla */ }
   }
@@ -144,7 +110,6 @@ function loadState(): State {
 }
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
-  // El estado se carga solo en el navegador para evitar prerender con Date.now()
   const [s, setS] = useState<State | null>(null);
   const patchS = useCallback((fn: (prev: State) => State) => setS((p) => (p ? fn(p) : p)), []);
   const [now, setNow] = useState<number>(0);
@@ -153,24 +118,29 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [openChannelId, setOpenChannelId] = useState<ID | null>(null);
   const [call, setCall] = useState<ActiveCall | null>(null);
   const [storyView, setStoryView] = useState<{ userId: ID; index: number } | null>(null);
-  const [typingChatId, setTypingChatId] = useState<ID | null>(null);
+  const typingChatId: ID | null = null;
   const [camera, setCamera] = useState<CameraRequest | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [deferredInstall, setDeferredInstall] = useState<any>(null);
-  const timersRef = useRef<number[]>([]);
+  const [authUid, setAuthUid] = useState<string | null>(null);
+  const prevLastAt = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     setS(loadState());
     setNow(Date.now());
   }, []);
 
+  // Observador de autenticación real
+  useEffect(() => {
+    return cloud.onAuth((u) => setAuthUid(u ? u.uid : null));
+  }, []);
+
   // Aplicar tema, acento y preferencias visuales
   useEffect(() => {
     if (!s) return;
     applyPrefs(s.prefs);
-    // El acento personalizado (Tu Vibe) puede overridear el del tema
     if (s.accent) {
       const r = document.documentElement.style;
       r.setProperty("--accent", s.accent);
@@ -178,13 +148,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, [s?.prefs.theme, s?.prefs.bubble, s?.prefs.textColor, s?.prefs.appIcon, s?.accent]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Reloj para ubicaciones en vivo
+  // Reloj para tiempos relativos
   useEffect(() => {
     const iv = window.setInterval(() => setNow(Date.now()), 20_000);
     return () => window.clearInterval(iv);
   }, []);
 
-  // Persistencia
+  // Persistencia local
   useEffect(() => {
     if (!s) return;
     try { localStorage.setItem(LS_KEY, JSON.stringify(s)); } catch { /* almacenamiento lleno */ }
@@ -196,8 +166,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener("beforeinstallprompt", onPrompt);
     return () => window.removeEventListener("beforeinstallprompt", onPrompt);
   }, []);
-
-  useEffect(() => () => { timersRef.current.forEach((t) => window.clearTimeout(t)); }, []);
 
   const toast = useCallback((msg: string) => {
     const id = uid("t");
@@ -211,12 +179,69 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       try {
         const res = await deferredInstall.userChoice;
         if (res?.outcome === "accepted") toast("Instalando Hey U! en tu dispositivo");
-      } catch { /* el usuario cancelo */ }
+      } catch { /* el usuario canceló */ }
       setDeferredInstall(null);
     } else {
-      toast("Abre el menu del navegador y elige Agregar a la pantalla de inicio");
+      toast("Abre el menú del navegador y elige Agregar a la pantalla de inicio");
     }
   }, [deferredInstall, toast]);
+
+  // ============ Sincronización con la nube ============
+  const active = !!s?.onboarded && !!authUid && fbConfigured;
+
+  useEffect(() => {
+    if (!active || !authUid) return;
+    const unsubs: (() => void)[] = [];
+
+    unsubs.push(cloud.subscribeContacts(authUid, (list) => {
+      patchS((prev) => {
+        // contactos reales de la nube + importados locales (solo teléfono)
+        const localOnly = prev.contacts.filter((c) => c.id.startsWith("imp-") && !list.some((k) => cloud.normPhone(k.phone ?? "") === cloud.normPhone(c.phone ?? "")));
+        return { ...prev, contacts: [...list, ...localOnly] };
+      });
+    }));
+
+    unsubs.push(cloud.subscribeChats(authUid, (list) => {
+      patchS((prev) => {
+        // tono de mensaje nuevo
+        for (const c of list) {
+          const prevAt = prevLastAt.current.get(c.id) ?? 0;
+          if (c.lastTime && prevAt && c.lastTime > prevAt && c.lastFrom && c.lastFrom !== authUid) {
+            if (prev.prefs.sounds && c.id !== openChatId) playTone(prev.prefs.toneMessages);
+          }
+          if (c.lastTime) prevLastAt.current.set(c.id, c.lastTime);
+        }
+        // conserva los mensajes ya cargados del chat abierto
+        const merged = list.map((c) => {
+          const old = prev.chats.find((x) => x.id === c.id);
+          return old && old.messages.length > 0 ? { ...c, messages: old.messages } : c;
+        });
+        return { ...prev, chats: merged };
+      });
+    }));
+
+    unsubs.push(cloud.subscribePosts(authUid, (list) => patchS((prev) => ({ ...prev, posts: list }))));
+    unsubs.push(cloud.subscribeStories((list) => patchS((prev) => ({ ...prev, stories: list }))));
+    unsubs.push(cloud.subscribeChannels(authUid, (list) => patchS((prev) => ({ ...prev, channels: list }))));
+
+    const hb = window.setInterval(() => cloud.heartbeat(authUid), 60_000);
+    cloud.heartbeat(authUid);
+
+    return () => { unsubs.forEach((u) => u()); window.clearInterval(hb); };
+  }, [active, authUid]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Mensajes del chat abierto (suscripción en vivo)
+  useEffect(() => {
+    if (!active || !openChatId || !authUid) return;
+    cloud.cleanupExpired(openChatId);
+    const unsub = cloud.subscribeMessages(openChatId, (msgs) => {
+      patchS((prev) => ({
+        ...prev,
+        chats: prev.chats.map((c) => (c.id === openChatId ? { ...c, messages: msgs, unread: 0 } : c)),
+      }));
+    });
+    return () => unsub();
+  }, [active, openChatId, authUid]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ================= Acciones =================
   const contactById = useCallback((id: ID) => s?.contacts.find((c) => c.id === id), [s?.contacts]);
@@ -224,202 +249,169 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const chatTitle = useCallback((chat: Chat) => {
     if (chat.type === "group") return chat.name ?? "Grupo";
     const other = chat.members[0];
+    if (other === "me") return s?.me.name ?? "Tú";
     const c = s?.contacts.find((x) => x.id === other);
     return c?.name ?? "Chat";
-  }, [s?.contacts]);
+  }, [s?.contacts, s?.me.name]);
 
-  const patchChat = useCallback((chatId: ID, fn: (c: Chat) => Chat) => {
-    patchS((prev) => ({ ...prev, chats: prev.chats.map((c) => (c.id === chatId ? fn(c) : c)) }));
-  }, []);
-
-  const chatOfContact = useCallback((contactId: ID) => {
+  const chatOfContact = useCallback((contactId: ID): Chat => {
+    const me = authUid ?? "me";
     const existing = s?.chats.find((c) => c.type === "dm" && c.members[0] === contactId);
     if (existing) return existing;
-    const chat: Chat = { id: uid("c-"), type: "dm", members: [contactId], messages: [], unread: 0 };
-    // crea de forma diferida si no existe
+    const chat: Chat = { id: cloud.dmIdFor(me, contactId), type: "dm", members: [contactId], messages: [], unread: 0 };
+    // espacio local para poder abrir la conversación; la nube crea el documento al enviar
     patchS((prev) => (prev.chats.some((c) => c.id === chat.id) ? prev : { ...prev, chats: [chat, ...prev.chats] }));
     return chat;
-  }, [s?.chats]);
+  }, [authUid, s?.chats, patchS]);
 
-  const sendMessage = useCallback((chatId: ID, msg: Partial<Message>) => {
-    const id = uid("m");
-    const full: Message = { id, from: "me", kind: "text", time: Date.now(), status: "sent", ...msg } as Message;
+  const sendMessage = useCallback(async (chatId: ID, msg: Partial<Message>) => {
+    if (!s || !authUid) return;
+    let chat = s.chats.find((c) => c.id === chatId);
+    if (!chat) {
+      // dm nuevo con un contacto
+      const contact = s.contacts.find((c) => chatId.includes(c.id));
+      if (!contact) { toast("No se encontró el chat"); return; }
+      chat = { id: cloud.dmIdFor(authUid, contact.id), type: "dm", members: [contact.id], messages: [], unread: 0 };
+    }
+    // optimista
+    const optimistic: Message = { id: uid("m"), from: "me", kind: msg.kind ?? "text", text: msg.text, media: msg.media, time: Date.now(), status: "sent" } as Message;
     patchS((prev) => ({
       ...prev,
-      chats: prev.chats.map((c) => (c.id === chatId ? { ...c, messages: [...c.messages, full] } : c)),
+      chats: prev.chats.map((c) => (c.id === chatId
+        ? { ...c, messages: [...c.messages, optimistic], lastTime: optimistic.time, lastText: optimistic.text ?? "", lastFrom: "me" }
+        : c)),
     }));
-
-    // ticks de estado
-    const t1 = window.setTimeout(() => {
-      patchChat(chatId, (c) => ({
-        ...c,
-        messages: c.messages.map((m) => (m.id === id ? { ...m, status: "delivered" } : m)),
-      }));
-      // el contacto empieza a escribir (demo)
-      if (chat && chat.type === "dm") setTypingChatId(chatId);
-    }, 500);
-
-    // respuesta automatica del contacto (demo)
-    const chat = s?.chats.find((c) => c.id === chatId);
-    if (chat && chat.type === "dm") {
-      const contactId = chat.members[0];
-      const pool = REPLIES[contactId] ?? GENERIC_REPLIES;
-      const reply = pool[Math.floor(Math.random() * pool.length)];
-      const delay = 1200 + Math.random() * 2200;
-      const t2 = window.setTimeout(() => {
-        setTypingChatId(null);
-        patchS((prev) => ({
-          ...prev,
-          chats: prev.chats.map((c) => {
-            if (c.id !== chatId) return c;
-            const messages = c.messages.map((m) => (m.from === "me" ? { ...m, status: "read" as const } : m));
-            const botMsg: Message = { id: uid("m"), from: contactId, kind: "text", text: reply, time: Date.now() };
-            const isActive = chatId === openChatId && document.visibilityState === "visible";
-            if (!isActive && prev.prefs.sounds) playTone(prev.prefs.toneMessages);
-            return { ...c, messages: [...messages, botMsg], unread: isActive ? 0 : c.unread + 1 };
-          }),
-        }));
-      }, delay);
-      timersRef.current.push(t1, t2);
-    } else {
-      timersRef.current.push(t1);
+    try {
+      let media = msg.media;
+      if (media && media.startsWith("data:image") && media.length > 200_000) {
+        media = await cloud.compressImage(media);
+      }
+      await cloud.sendMessageCloud({ ...chat, members: chat.members }, authUid, { ...msg, media }, s.prefs.temporaryMsgs);
+    } catch {
+      toast("Sin conexión: el mensaje no se envió");
     }
-  }, [openChatId, patchChat, s?.chats]);
+  }, [authUid, s, patchS, toast]);
+
   const markRead = useCallback((chatId: ID) => {
-    patchChat(chatId, (c) => ({ ...c, unread: 0, messages: c.messages.map((m) => (m.from !== "me" ? { ...m, status: "read" as const } : m)) }));
-  }, [patchChat]);
+    patchS((prev) => ({ ...prev, chats: prev.chats.map((c) => (c.id === chatId ? { ...c, unread: 0 } : c)) }));
+    if (authUid) cloud.markReadCloud(chatId, authUid);
+  }, [authUid, patchS]);
 
   const reactMsg = useCallback((chatId: ID, msgId: ID, emoji: string) => {
-    patchChat(chatId, (c) => ({
-      ...c,
-      messages: c.messages.map((m) => (m.id === msgId ? { ...m, reaction: m.reaction === emoji ? undefined : emoji } : m)),
-    }));
-  }, [patchChat]);
-
-  const deleteMsg = useCallback((chatId: ID, msgId: ID) => {
-    patchChat(chatId, (c) => ({ ...c, messages: c.messages.filter((m) => m.id !== msgId) }));
-  }, [patchChat]);
-
-  const createGroup = useCallback((name: string, memberIds: ID[]) => {
-    const chat: Chat = {
-      id: uid("g-"), type: "group", name, members: memberIds, unread: 0,
-      messages: [{ id: uid("m"), from: "me", kind: "system", text: `Creaste el grupo ${name}`, time: Date.now() }],
-    };
-    patchS((prev) => ({ ...prev, chats: [chat, ...prev.chats] }));
-    return chat.id;
-  }, []);
-
-  const createChannel = useCallback((name: string, kind: "sales" | "video", description: string) => {
-    const grads: [string, string][] = [["#8b5cf6", "#ec4899"], ["#22d3ee", "#8b5cf6"], ["#f97316", "#ec4899"], ["#22c55e", "#22d3ee"]];
-    const ch = {
-      id: uid("ch-"), name, kind, description, members: 1, joined: true,
-      grad: grads[Math.floor(Math.random() * grads.length)],
-      products: kind === "sales" ? [] : undefined,
-      videos: kind === "video" ? [] : undefined,
-      posts: [],
-    };
-    patchS((prev) => ({ ...prev, channels: [ch as any, ...prev.channels] }));
-    return ch.id;
-  }, []);
-
-  const toggleJoinChannel = useCallback((id: ID) => {
     patchS((prev) => ({
       ...prev,
-      channels: prev.channels.map((c) => (c.id === id ? { ...c, joined: !c.joined, members: c.members + (c.joined ? -1 : 1) } : c)),
+      chats: prev.chats.map((c) => {
+        if (c.id !== chatId) return c;
+        return {
+          ...c,
+          messages: c.messages.map((m) => {
+            if (m.id !== msgId) return m;
+            return { ...m, reaction: m.reaction === emoji ? undefined : emoji };
+          }),
+        };
+      }),
     }));
-  }, []);
+    if (authUid) cloud.reactMsgCloud(chatId, msgId, emoji);
+  }, [authUid, patchS]);
 
-  const buyProduct = useCallback((channelId: ID, productId: ID) => {
-    patchS((prev) => {
-      const ch = prev.channels.find((c) => c.id === channelId);
-      const prod = ch?.products?.find((p) => p.id === productId);
-      if (!ch || !prod) return prev;
-      const order = { id: uid("ord-"), title: prod.title, price: prod.price, image: prod.image, channel: ch.name, time: Date.now() };
-      return { ...prev, orders: [order, ...prev.orders] };
-    });
-    toast("Pedido confirmado. Te llegara en 2 dias");
-  }, [toast]);
+  const deleteMsg = useCallback((chatId: ID, msgId: ID) => {
+    patchS((prev) => ({ ...prev, chats: prev.chats.map((c) => (c.id === chatId ? { ...c, messages: c.messages.filter((m) => m.id !== msgId) } : c)) }));
+    if (authUid) cloud.deleteMsgCloud(chatId, msgId);
+  }, [authUid, patchS]);
 
-  const publishPost = useCallback((text: string, media?: string, mediaKind?: "image" | "video") => {
-    const post: Post = { id: uid("p-"), userId: "me", text, media, mediaKind, likes: 0, likedByMe: false, comments: [], time: Date.now() };
-    patchS((prev) => ({ ...prev, posts: [post, ...prev.posts] }));
-  }, []);
+  const createGroup = useCallback(async (name: string, memberIds: ID[]) => {
+    if (!authUid) return "";
+    const id = await cloud.createGroupCloud(name, memberIds, authUid);
+    toast(`Grupo ${name} creado`);
+    return id;
+  }, [authUid, toast]);
+
+  // ============ Feed ============
+  const publishPost = useCallback(async (text: string, media?: string, mediaKind?: "image" | "video") => {
+    if (!authUid || !s) return;
+    let m = media;
+    if (m && m.startsWith("data:image") && m.length > 200_000) m = await cloud.compressImage(m);
+    await cloud.publishPostCloud(authUid, s.me.name || "Usuario", s.me.grad, text, m, mediaKind);
+  }, [authUid, s]);
 
   const likePost = useCallback((id: ID) => {
     patchS((prev) => ({
       ...prev,
       posts: prev.posts.map((p) => (p.id === id ? { ...p, likedByMe: !p.likedByMe, likes: p.likes + (p.likedByMe ? -1 : 1) } : p)),
     }));
-  }, []);
+    const post = s?.posts.find((p) => p.id === id);
+    if (authUid && post) cloud.likePostCloud(id, authUid, !post.likedByMe);
+  }, [authUid, s?.posts, patchS]);
 
-  const addComment = useCallback((postId: ID, text: string) => {
-    patchS((prev) => ({
-      ...prev,
-      posts: prev.posts.map((p) => (p.id === postId
-        ? { ...p, comments: [...p.comments, { id: uid("cm-"), userId: "me", text, time: Date.now() }] }
-        : p)),
-    }));
-  }, []);
-
-  const addStoryItem = useCallback((item: { kind: "text" | "image" | "video"; src?: string; text?: string; bg?: string }) => {
-    patchS((prev) => {
-      const entry = { id: uid("sti-"), time: Date.now(), ...item };
-      const existing = prev.stories.find((st) => st.userId === "me");
-      const stories = existing
-        ? prev.stories.map((st) => (st.userId === "me" ? { ...st, items: [...st.items, entry] } : st))
-        : [...prev.stories, { userId: "me", items: [entry] }];
-      return { ...prev, stories };
+  const loadComments = useCallback((postId: ID) => {
+    const unsub = cloud.subscribeComments(postId, (comments: Comment[]) => {
+      patchS((prev) => ({ ...prev, posts: prev.posts.map((p) => (p.id === postId ? { ...p, comments, commentsCount: comments.length } : p)) }));
+      setTimeout(() => unsub(), 80);
     });
-    toast("Estado publicado");
-  }, [toast]);
+  }, [patchS]);
+
+  const addComment = useCallback(async (postId: ID, text: string) => {
+    if (!authUid || !s) return;
+    await cloud.addCommentCloud(postId, authUid, s.me.name || "Usuario", s.me.grad, text);
+    loadComments(postId);
+  }, [authUid, s, loadComments]);
+
+  // ============ Historias ============
+  const addStoryItem = useCallback(async (item: { kind: "text" | "image" | "video"; src?: string; text?: string; bg?: string }) => {
+    if (!authUid || !s) return;
+    let src = item.src;
+    if (src && src.startsWith("data:image") && src.length > 200_000) src = await cloud.compressImage(src);
+    await cloud.addStoryCloud(authUid, s.me.name || "Usuario", s.me.grad, {
+      kind: item.kind === "image" ? "image" : "text",
+      src, text: item.text, bg: item.bg,
+    });
+    toast("Estado publicado · desaparece en 24 h");
+  }, [authUid, s, toast]);
 
   const markStorySeen = useCallback((userId: ID, itemId: ID) => {
     patchS((prev) => (prev.seenStories.includes(itemId) ? prev : { ...prev, seenStories: [...prev.seenStories, itemId] }));
-  }, []);
+    if (authUid) cloud.markStorySeenCloud([itemId], authUid);
+  }, [authUid, patchS]);
 
-  const addCallRecord = useCallback((r: Omit<CallRecord, "id">) => {
-    patchS((prev) => ({ ...prev, calls: [{ id: uid("cr-"), ...r }, ...prev.calls] }));
-  }, []);
+  // ============ Canales ============
+  const createChannel = useCallback(async (name: string, description: string) => {
+    if (!authUid || !s) return "";
+    const grad = GRADS[Math.floor(Math.random() * GRADS.length)];
+    const id = await cloud.createChannelCloud(authUid, name, description, grad, s.me.name || "Usuario");
+    toast("Canal creado");
+    return id;
+  }, [authUid, s, toast]);
 
-  const matchProfile = useCallback((contactId: ID) => {
-    patchS((prev) => {
-      if (prev.likedProfiles.includes(contactId)) return prev;
-      const contact = prev.contacts.find((c) => c.id === contactId);
-      if (!contact) return prev;
-      const newChat: Chat = {
-        id: uid("c-"), type: "dm", members: [contactId], unread: 0,
-        messages: [{ id: uid("m"), from: contactId, kind: "text", text: "Hey, que bueno que nos conectamos", time: Date.now() }],
-      };
-      const updatedContacts = prev.contacts.map((c) => (c.id === contactId ? { ...c, matched: true } : c));
-      const alreadyChat = prev.chats.some((c) => c.type === "dm" && c.members[0] === contactId);
-      return {
-        ...prev,
-        likedProfiles: [...prev.likedProfiles, contactId],
-        contacts: updatedContacts,
-        chats: alreadyChat ? prev.chats : [newChat, ...prev.chats],
-      };
-    });
-    toast("Es un match. Ya pueden chatear");
-  }, [toast]);
-
-  const passProfile = useCallback((contactId: ID) => {
-    patchS((prev) => (prev.passedProfiles.includes(contactId) ? prev : { ...prev, passedProfiles: [...prev.passedProfiles, contactId] }));
-  }, []);
-
-  const finishOnboarding = useCallback((name: string) => {
+  const toggleJoinChannel = useCallback((id: ID) => {
+    const ch = s?.channels.find((c) => c.id === id);
+    if (!authUid || !ch) return;
     patchS((prev) => ({
       ...prev,
-      onboarded: true,
-      verified: true,
-      acceptedTerms: true,
-      acceptedPrivacy: true,
-      ageConfirmed: true,
-      phone: prev.phone || "+52 55 0000 0000",
-      me: { ...prev.me, name: name.trim() || "Invitado", handle: "@tu" },
+      channels: prev.channels.map((c) => (c.id === id ? { ...c, joined: !c.joined, members: c.members + (c.joined ? -1 : 1) } : c)),
     }));
-  }, []);
+    cloud.toggleJoinChannelCloud(id, authUid, !ch.joined);
+  }, [authUid, s?.channels, patchS]);
 
-  const register = useCallback((data: { phone: string; name: string; permissions?: Partial<State["permissions"]> }) => {
+  const postToChannel = useCallback(async (channelId: ID, text: string) => {
+    if (!authUid || !s) return;
+    await cloud.postToChannelCloud(channelId, authUid, s.me.name || "Usuario", s.me.grad, text);
+  }, [authUid, s]);
+
+  // ============ Cuenta ============
+  const register = useCallback(async (data: { name: string; permissions?: Partial<State["permissions"]>; email?: string; phone?: string }) => {
+    const u = cloud.currentAuthUid();
+    if (!u) { toast("No hay sesión activa"); return; }
+    const handle = (data.name.trim().toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12) || "usuario") + Math.floor(Math.random() * 90 + 10);
+    const inviteCode = await cloud.ensureUserDoc({
+      uid: u,
+      name: data.name.trim() || "Usuario",
+      handle,
+      grad: GRADS[Math.floor(Math.random() * GRADS.length)],
+      email: data.email,
+      phone: data.phone,
+    });
+    // ¿Nos invitó alguien? (enlace con ?inv=CODIGO)
+    await cloud.processInviteCode(u);
     patchS((prev) => ({
       ...prev,
       onboarded: true,
@@ -428,18 +420,65 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       acceptedPrivacy: true,
       ageConfirmed: true,
       registeredAt: Date.now(),
-      phone: data.phone,
+      email: data.email ?? prev.email,
+      phone: data.phone ?? prev.phone,
       permissions: { ...prev.permissions, ...(data.permissions ?? {}) },
-      me: { ...prev.me, name: data.name.trim() || "Invitado", handle: "@" + (data.name.trim().toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 10) || "tu") },
+      me: { ...prev.me, name: data.name.trim() || "Usuario", handle, inviteCode },
     }));
     toast("Cuenta creada. Bienvenido a Hey U!");
+  }, [patchS, toast]);
+
+  const loginExisting = useCallback(async (u: string, email?: string) => {
+    const profile = await cloud.getUser(u);
+    await cloud.processInviteCode(u); // si llegó con enlace de invitación, conecta
+    patchS((prev) => ({
+      ...prev,
+      onboarded: true,
+      verified: true,
+      email: email ?? profile?.email ?? "",
+      phone: profile?.phone ?? "",
+      registeredAt: prev.registeredAt || Date.now(),
+      me: {
+        ...prev.me,
+        name: profile?.name ?? prev.me.name,
+        handle: profile?.handle ?? prev.me.handle,
+        photo: profile?.photo ?? prev.me.photo,
+        bio: profile?.bio ?? prev.me.status,
+        grad: profile?.grad ?? prev.me.grad,
+        inviteCode: profile?.inviteCode,
+      },
+    }));
+    toast("¡Bienvenido de vuelta!");
+  }, [patchS, toast]);
+
+  const logout = useCallback(async () => {
+    await cloud.signOutCloud();
+    setAuthUid(null);
+    const fresh = seedState();
+    setS(fresh);
+    setOpenChatId(null);
+    setTab("chats");
+    try { localStorage.setItem(LS_KEY, JSON.stringify(fresh)); } catch { /* */ }
+    toast("Sesión cerrada");
   }, [toast]);
+
+  const deleteAccount = useCallback(async () => {
+    await cloud.deleteMyAccount();
+    await logout();
+    toast("Cuenta eliminada");
+  }, [logout, toast]);
+
+  const updateMe = useCallback((patch: Partial<State["me"]>) => {
+    patchS((prev) => ({ ...prev, me: { ...prev.me, ...patch } }));
+    if (authUid && (patch.name || patch.status || patch.photo)) {
+      cloud.updateUser(authUid, { name: patch.name, bio: patch.status, photo: patch.photo });
+    }
+  }, [authUid, patchS]);
 
   const setPref = useCallback((patch: Partial<Prefs>) => {
     patchS((prev) => {
       let accent = prev.accent;
       if (patch.theme) {
-        // Al cambiar de combinación, el acento vuelve al del tema elegido
         const t = THEMES.find((x) => x.id === patch.theme);
         if (t) accent = t.vars.accent;
       }
@@ -452,14 +491,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (k === "notifications" && v) toast("Notificaciones activadas");
   }, [toast]);
 
-  const changeNumber = useCallback((phone: string) => {
-    patchS((prev) => ({ ...prev, phone }));
-    toast("Número actualizado y verificado");
-  }, [toast]);
-
   const acceptTerms = useCallback(() => {
     patchS((prev) => ({ ...prev, acceptedTerms: true, acceptedPrivacy: true }));
   }, []);
+
+  const setTourDone = useCallback(() => {
+    patchS((prev) => ({ ...prev, tourDone: true }));
+  }, [patchS]);
 
   const blockContact = useCallback((id: ID) => {
     patchS((prev) => (prev.blocked.includes(id) ? prev : { ...prev, blocked: [...prev.blocked, id] }));
@@ -471,13 +509,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     toast("Contacto desbloqueado");
   }, [toast]);
 
-  // Guarda contactos reales importados de la agenda del teléfono (sin duplicar)
+  // Contactos importados de la agenda (solo locales, hasta que se confirmen en la nube)
   const addImportedContacts = useCallback((list: { name: string; phone: string }[]) => {
     const norm = (p: string) => (p || "").replace(/\D/g, "");
-    const grads: [string, string][] = [
-      ["#8b5cf6", "#22d3ee"], ["#f97316", "#facc15"], ["#22c55e", "#3b82f6"],
-      ["#ec4899", "#8b5cf6"], ["#3b82f6", "#22d3ee"], ["#f43f5e", "#f97316"],
-    ];
     const existing = new Set((s?.contacts ?? []).map((c) => norm(c.phone ?? c.handle)));
     const fresh: Contact[] = [];
     for (const item of list) {
@@ -490,7 +524,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         name: (item.name || "").trim() || phone,
         handle: "@" + key.slice(-8),
         phone,
-        grad: grads[fresh.length % grads.length],
+        grad: GRADS[fresh.length % GRADS.length],
         bio: "Invitado a Hey U!",
         onHeyU: false,
       });
@@ -500,6 +534,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
     return fresh.length;
   }, [s, patchS]);
+
+  // Cruza la agenda con la nube: marca a los que YA tienen Hey U! y los conecta
+  const checkContactsOnHeyU = useCallback(async (list: { name: string; phone: string }[]) => {
+    if (!authUid) return 0;
+    const found = await cloud.matchPhoneContacts(list);
+    if (found.length > 0) {
+      await Promise.all(found.map((f) => cloud.linkFriends(authUid, f.id)));
+      // los amigos llegan por la suscripción; actualiza también los locales ya
+      patchS((prev) => {
+        const local = prev.contacts.filter((c) => !found.some((f) => cloud.normPhone(f.phone ?? "") === cloud.normPhone(c.phone ?? "")));
+        return { ...prev, contacts: [...found, ...local] };
+      });
+    }
+    return found.length;
+  }, [authUid, patchS]);
 
   const addEvent = useCallback((ev: { title: string; date: string; time: string; place: string; invited: ID[] }) => {
     const id = uid("ev-");
@@ -521,29 +570,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }));
   }, []);
 
-  const removeDevice = useCallback((id: ID) => {
-    patchS((prev) => ({ ...prev, devices: prev.devices.filter((d) => d.id !== id) }));
-    toast("Sesión cerrada en el dispositivo");
-  }, [toast]);
-
-  const toggleConnectedApp = useCallback((id: ID) => {
-    patchS((prev) => {
-      const app = prev.connectedApps.find((a) => a.id === id);
-      const nowOn = !app?.enabled;
-      return {
-        ...prev,
-        connectedApps: prev.connectedApps.map((a) => (a.id === id ? { ...a, enabled: nowOn } : a)),
-        apiCalls: prev.apiCalls + (nowOn ? Math.floor(30 + Math.random() * 120) : 0),
-      };
-    });
-    toast("Integración actualizada");
-  }, [toast]);
-
-  const regenApiKey = useCallback(() => {
-    patchS((prev) => ({ ...prev, apiKey: "huk_live_" + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12) }));
-    toast("Nueva API key generada");
-  }, [toast]);
-
   const starMsg = useCallback((chatId: ID, msg: Message) => {
     patchS((prev) => (prev.starred.some((x) => x.msgId === msg.id) ? prev : {
       ...prev,
@@ -559,12 +585,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const setParental = useCallback((patch: Partial<ParentalControls>) => {
     patchS((prev) => ({ ...prev, parental: { ...prev.parental, ...patch } }));
   }, []);
-
-  const updateMe = useCallback((patch: Partial<State["me"]>) => {
-    patchS((prev) => ({ ...prev, me: { ...prev.me, ...patch } }));
-  }, []);
-
-  const setAccent = useCallback((c: string) => patchS((prev) => ({ ...prev, accent: c })), []);
 
   const resetApp = useCallback(() => {
     try { localStorage.removeItem(LS_KEY); } catch { /* nada */ }
@@ -587,31 +607,33 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     camera, openCamera, closeCamera,
     profileOpen, setProfileOpen, settingsOpen, setSettingsOpen,
     toasts, toast,
-    installPrompt: null, setInstallPrompt: () => {},
     deferredInstall, askInstall,
-    register, finishOnboarding, updateMe, setAccent, setPref, setPermission, changeNumber, acceptTerms,
-    blockContact, unblockContact, addImportedContacts, addEvent, deleteEvent, toggleGoing,
-    removeDevice, toggleConnectedApp, regenApiKey, starMsg, unstarMsg, setParental,
+    authUid,
+    register, loginExisting, logout, deleteAccount, updateMe, setAccent: (c: string) => patchS((prev) => ({ ...prev, accent: c })),
+    setPref, setPermission, acceptTerms, setTourDone,
+    blockContact, unblockContact, addImportedContacts, checkContactsOnHeyU, addEvent, deleteEvent, toggleGoing,
+    starMsg, unstarMsg, setParental,
     contactById, chatTitle, chatOfContact,
-    sendMessage, markRead, reactMsg, deleteMsg,
-    createGroup, createChannel, toggleJoinChannel, buyProduct,
-    publishPost, likePost, addComment,
-    addStoryItem, markStorySeen, addCallRecord,
-    matchProfile, passProfile, resetApp,
+    sendMessage, markRead, reactMsg, deleteMsg, createGroup,
+    publishPost, likePost, addComment, loadComments,
+    addStoryItem, markStorySeen,
+    createChannel, toggleJoinChannel, postToChannel,
+    resetApp,
     } as StoreCtx;
   }, [
-    s, now, tab, openChatId, openChannelId, call, storyView, typingChatId, camera, profileOpen, settingsOpen,
-    toasts, toast, deferredInstall, askInstall, register, finishOnboarding, updateMe, setAccent, setPref,
-    setPermission, changeNumber, acceptTerms, blockContact, unblockContact, addImportedContacts, addEvent, deleteEvent, toggleGoing,
-    removeDevice, toggleConnectedApp, regenApiKey, starMsg, unstarMsg, setParental,
-    contactById, chatTitle, chatOfContact, sendMessage, markRead, reactMsg, deleteMsg,
-    createGroup, createChannel, toggleJoinChannel, buyProduct, publishPost, likePost,
-    addComment, addStoryItem, markStorySeen, addCallRecord, matchProfile, passProfile, resetApp,
+    s, now, tab, openChatId, openChannelId, call, storyView, camera, profileOpen, settingsOpen,
+    toasts, toast, deferredInstall, askInstall, authUid,
+    register, loginExisting, logout, deleteAccount, updateMe, setPref, setPermission, acceptTerms, setTourDone,
+    blockContact, unblockContact, addImportedContacts, checkContactsOnHeyU, addEvent, deleteEvent, toggleGoing,
+    starMsg, unstarMsg, setParental,
+    contactById, chatTitle, chatOfContact, sendMessage, markRead, reactMsg, deleteMsg, createGroup,
+    publishPost, likePost, addComment, loadComments,
+    addStoryItem, markStorySeen,
+    createChannel, toggleJoinChannel, postToChannel,
     openCamera, closeCamera,
   ]);
 
   if (!value) {
-    // Pantalla de carga mientras el estado se prepara en el navegador
     return (
       <div className="fixed inset-0 grid place-items-center bg-[#0b0b16]">
         <div className="flex flex-col items-center gap-4">
