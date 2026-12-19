@@ -35,7 +35,7 @@ está en **[CONFIGURACION.md](./CONFIGURACION.md)**.
 
 | Área | Qué incluye |
 |---|---|
-| Chats | DM y grupos en tiempo real, fotos/videos/archivos en Firestore, notas de voz, ubicación, links con preview, reacciones, temporales |
+| Chats | DM y grupos en tiempo real, fotos/videos/archivos en Firestore, notas de voz, **24 stickers**, emojis, ubicación, links con preview, reacciones, temporales |
 | Canales | Publicaciones con foto/video/archivo/link, catálogo de productos con foto, botón **Catálogo** |
 | Directos | Transmisión real por WebRTC (cámara+micro), espectadores en vivo, **banner de producto azul** con imagen, precio y compra |
 | Hey U! Shop | Pedidos con folio, pago a la cuenta oficial de la plataforma, mensaje con detalles de pago, estados (pendiente → pagado → enviado → entregado → liquidado), comisión 5%–40% según nivel del vendedor |
