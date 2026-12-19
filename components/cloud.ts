@@ -498,6 +498,14 @@ export async function deleteMsgCloud(chatId: ID, msgId: ID): Promise<void> {
   try { await deleteDoc(doc(f.db, "chats", chatId, "messages", msgId)); } catch { /* */ }
 }
 
+// Vista previa de la lista de chats (se usa al borrar el último mensaje)
+export async function setChatPreviewCloud(chatId: ID, lastFrom: ID, label: string): Promise<void> {
+  const f = fb(); if (!f) return;
+  try {
+    await setDoc(doc(f.db, "chats", chatId), { lastFrom, lastText: label.slice(0, 90), lastAt: serverTimestamp() }, { merge: true });
+  } catch { /* */ }
+}
+
 // Edición de mensajes: el autor corrige su texto; la nube marca "edited"
 export async function editMsgCloud(chatId: ID, msgId: ID, text: string): Promise<void> {
   const f = fb(); if (!f) throw new Error("Sin conexión");
@@ -1227,7 +1235,9 @@ export function validStickerPrice(p: number): boolean {
 export function subscribeStickerPacks(cb: (packs: StickerPackDoc[]) => void): () => void {
   return resilientSubscribe((retry) => {
     const f = fb(); if (!f) { cb([]); return () => {}; }
-    const q = query(collection(f.db, "stickerPacks"), orderBy("createdAt", "desc"), limit(120));
+    // Orden por "updatedAt": TODOS los packs lo escriben (crear y editar),
+    // así un pack nunca queda invisible por falta de un campo en la consulta.
+    const q = query(collection(f.db, "stickerPacks"), orderBy("updatedAt", "desc"), limit(120));
     return onSnapshot(q, (snap) => {
       cb(snap.docs.map((d) => {
         const x = d.data() as any;
@@ -1254,6 +1264,8 @@ export async function saveStickerPack(pack: Omit<StickerPackDoc, "id" | "created
     price: pack.price,
     published: !!pack.published,
     updatedAt: serverTimestamp(),
+    // Fecha de creación SOLO al crear (en edición el merge conserva la original).
+    ...(packId ? {} : { createdAt: serverTimestamp() }),
   }, { merge: true });
   return ref.id;
 }

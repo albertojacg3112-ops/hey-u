@@ -393,10 +393,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const deleteMsg = useCallback((chatId: ID, msgId: ID) => {
     // Borra también el medio adjunto (foto/video/nota/archivo) para liberar espacio
-    const msg = s?.chats.find((c) => c.id === chatId)?.messages.find((m) => m.id === msgId);
+    const chat = s?.chats.find((c) => c.id === chatId);
+    const msg = chat?.messages.find((m) => m.id === msgId);
     if (msg?.media) void deleteMedia(msg.media);
     patchS((prev) => ({ ...prev, chats: prev.chats.map((c) => (c.id === chatId ? { ...c, messages: c.messages.filter((m) => m.id !== msgId) } : c)) }));
-    if (authUid) cloud.deleteMsgCloud(chatId, msgId);
+    if (authUid) {
+      cloud.deleteMsgCloud(chatId, msgId);
+      // Si se borró el ÚLTIMO mensaje, refresca la vista previa de la lista
+      // de chats para que no quede el texto de un mensaje ya eliminado.
+      const wasLast = !!chat?.messages.length && chat.messages[chat.messages.length - 1].id === msgId;
+      if (wasLast) {
+        const remaining = (chat?.messages ?? []).filter((m) => m.id !== msgId);
+        const last = remaining[remaining.length - 1];
+        const label = last
+          ? (last.text
+            ?? (last.kind === "image" ? "Foto" : last.kind === "video" ? "Video" : last.kind === "audio" ? "Nota de voz"
+              : last.kind === "file" ? `Archivo: ${last.file?.name ?? ""}` : "Mensaje"))
+          : "Mensaje eliminado";
+        void cloud.setChatPreviewCloud(chatId, last?.from ?? authUid, label);
+      }
+    }
   }, [authUid, patchS, s?.chats]);
 
   const editMsg = useCallback(async (chatId: ID, msgId: ID, text: string) => {
