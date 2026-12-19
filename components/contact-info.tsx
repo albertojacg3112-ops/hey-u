@@ -2,6 +2,7 @@
 // Muestra todo lo que el contacto permite ver: datos, multimedia, enlaces y archivos.
 "use client";
 import React, { useMemo, useState } from "react";
+import { MImg, MVideo } from "./media-view";
 import { useStore } from "./store";
 import type { Chat, Contact, ID, Message } from "./types";
 import { Avatar, GroupAvatar, IconButton } from "./ui";
@@ -79,13 +80,13 @@ export function ContactInfo({ contactId, onClose }: { contactId: ID; onClose: ()
               <button key={m.id} onClick={() => setLightbox(m)} className="relative aspect-square rounded-xl overflow-hidden bg-surface2 active:scale-95 transition">
                 {m.kind === "video" ? (
                   <>
-                    <video src={m.media} className="w-full h-full object-cover" muted playsInline />
+                    <MVideo src={m.media} className="w-full h-full object-cover" muted playsInline />
                     <span className="absolute bottom-1 right-1 w-6 h-6 rounded-full bg-black/60 grid place-items-center text-white">
                       <Icon name="play" size={12} fill />
                     </span>
                   </>
                 ) : (
-                  <img src={m.media} alt="Foto compartida" className="w-full h-full object-cover" />
+                  <MImg src={m.media} alt="Foto compartida" className="w-full h-full object-cover" />
                 )}
               </button>
             ))}
@@ -163,8 +164,8 @@ export function ContactInfo({ contactId, onClose }: { contactId: ID; onClose: ()
           </div>
           <div className="flex-1 grid place-items-center p-4" onClick={(e) => e.stopPropagation()}>
             {lightbox.kind === "video"
-              ? <video src={lightbox.media} controls autoPlay className="max-w-full max-h-full rounded-2xl" />
-              : <img src={lightbox.media} alt="Multimedia" className="max-w-full max-h-full rounded-2xl" />}
+              ? <MVideo src={lightbox.media} controls autoPlay playsInline className="max-w-full max-h-full rounded-2xl" />
+              : <MImg src={lightbox.media} alt="Multimedia" className="max-w-full max-h-full rounded-2xl" />}
           </div>
           <div className="p-4" />
         </div>
@@ -235,13 +236,13 @@ export function GroupInfo({ chatId, onClose }: { chatId: ID; onClose: () => void
               <button key={m.id} onClick={() => setLightbox(m)} className="relative aspect-square rounded-xl overflow-hidden bg-surface2 active:scale-95 transition">
                 {m.kind === "video" ? (
                   <>
-                    <video src={m.media} className="w-full h-full object-cover" muted playsInline />
+                    <MVideo src={m.media} className="w-full h-full object-cover" muted playsInline />
                     <span className="absolute bottom-1 right-1 w-6 h-6 rounded-full bg-black/60 grid place-items-center text-white">
                       <Icon name="play" size={12} fill />
                     </span>
                   </>
                 ) : (
-                  <img src={m.media} alt="Foto del grupo" className="w-full h-full object-cover" />
+                  <MImg src={m.media} alt="Foto del grupo" className="w-full h-full object-cover" />
                 )}
               </button>
             ))}
@@ -294,8 +295,8 @@ export function GroupInfo({ chatId, onClose }: { chatId: ID; onClose: () => void
           </div>
           <div className="flex-1 grid place-items-center p-4" onClick={(e) => e.stopPropagation()}>
             {lightbox.kind === "video"
-              ? <video src={lightbox.media} controls autoPlay className="max-w-full max-h-full rounded-2xl" />
-              : <img src={lightbox.media} alt="Multimedia" className="max-w-full max-h-full rounded-2xl" />}
+              ? <MVideo src={lightbox.media} controls autoPlay playsInline className="max-w-full max-h-full rounded-2xl" />
+              : <MImg src={lightbox.media} alt="Multimedia" className="max-w-full max-h-full rounded-2xl" />}
           </div>
           <div className="p-4" />
         </div>

@@ -1,7 +1,7 @@
 // Utilidades y datos base de Hey U! (sin contenido de demo: la app arranca limpia)
 import type { Prefs, Permissions, State } from "./types";
 
-export const SEED_VERSION = 6;
+export const SEED_VERSION = 7;
 export const APP_URL = "https://hey-u-wine.vercel.app";
 export const ACCENTS: { name: string; value: string }[] = [
   { name: "Violeta", value: "#8b5cf6" },
@@ -143,6 +143,7 @@ export function seedState(): State {
     acceptedTerms: false,
     acceptedPrivacy: false,
     ageConfirmed: false,
+    marketingOptIn: false,
     registeredAt: 0,
     tourDone: false,
     permissions: { ...DEFAULT_PERMS },
@@ -158,5 +159,6 @@ export function seedState(): State {
     blocked: [],
     starred: [],
     parental: { enabled: false, pin: "", contentFilter: true, restrictedMode: false, screenLimitMin: 0, blockUnknown: false },
+    salesCount: 0,
   };
 }

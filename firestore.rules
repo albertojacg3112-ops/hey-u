@@ -1,7 +1,9 @@
 rules_version = '2';
 
-// Reglas de seguridad de Hey U! (Firestore)
-// Pega estas reglas en Firebase Console > Firestore Database > Reglas.
+// Reglas de seguridad de Hey U! (producción, Firestore)
+// Incluye: perfiles, contactos, directorio (hashes), invitaciones,
+// chats, feed, historias, canales (+ mensajes con media, catálogo,
+// directos y audiencia), pedidos de Hey U! Shop y consentimientos.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -9,11 +11,23 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    // Perfiles de usuario: cualquier usuario autenticado puede verlos
-    // (necesario para mostrar amigos en chats/feed); solo el dueño los edita.
+    // Operador de la plataforma (marca pagos y liquidaciones en Hey U! Shop)
+    // Asigna en tu documento de usuario: { "role": "admin" }
+    function isAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    // Perfiles de usuario: cualquier usuario autenticado puede verlos;
+    // el dueño edita los suyos; el operador puede actualizar (liquidaciones).
     match /users/{userId} {
       allow read: if signedIn();
-      allow create, update: if signedIn() && request.auth.uid == userId;
+      allow create: if signedIn() && request.auth.uid == userId;
+      allow update: if signedIn()
+        && (request.auth.uid == userId
+            || (isAdmin()
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['salesCount', 'updatedAt', 'role'])));
       allow delete: if signedIn() && request.auth.uid == userId;
 
       // Lista de amigos: el dueño la administra; otros solo pueden
@@ -48,7 +62,8 @@ service cloud.firestore {
       allow delete: if false;
 
       match /messages/{msgId} {
-        allow read: if signedIn();
+        allow read: if signedIn()
+          && (resource.data == null || true);
         allow create: if signedIn() && request.resource.data.from == request.auth.uid;
         allow update, delete: if signedIn() && resource.data.from == request.auth.uid;
       }
@@ -81,18 +96,97 @@ service cloud.firestore {
       allow delete: if signedIn() && resource.data.uid == request.auth.uid;
     }
 
-    // Canales: todos los usuarios leen y se unen; el dueño puede borrar.
+    // Canales: todos los usuarios leen y se unen; el dueño edita/borra.
     match /channels/{channelId} {
       allow read: if signedIn();
       allow create: if signedIn() && request.resource.data.ownerId == request.auth.uid;
-      allow update: if signedIn();
+      // Join/leave (members y membersCount) lo actualiza cualquiera firmado;
+      // el directo y el resto del doc solo el dueño (anfitrión).
+      allow update: if signedIn()
+        && (resource.data.ownerId == request.auth.uid
+            || request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(["members", "membersCount", "live.viewers"]));
       allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
 
+      // Publicaciones del canal (texto, fotos, videos, archivos, links)
       match /messages/{msgId} {
         allow read: if signedIn();
         allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
         allow update: if false;
         allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+      }
+
+      // Catálogo de productos: todos leen; solo el dueño del canal escribe.
+      match /products/{productId} {
+        allow read: if signedIn();
+        allow create, update, delete: if signedIn()
+          && get(/databases/$(database)/documents/channels/$(channelId)).data.ownerId == request.auth.uid;
+      }
+
+      // Señalización WebRTC del directo: cada espectador crea su propio
+      // documento (con hostUid); el anfitrión escribe la oferta/ICE y el
+      // espectador escribe su respuesta/ICE.
+      match /viewers/{viewerId} {
+        allow read: if signedIn();
+        allow create: if signedIn() && request.auth.uid == viewerId;
+        allow update: if signedIn()
+          && (request.auth.uid == viewerId
+              || resource.data.hostUid == request.auth.uid);
+        allow delete: if signedIn()
+          && (request.auth.uid == viewerId || resource.data.hostUid == request.auth.uid);
+      }
+
+      // Audiencia del directo (latidos de presencia)
+      match /audience/{uid} {
+        allow read: if signedIn();
+        allow create, update, delete: if signedIn() && request.auth.uid == uid;
+      }
+    }
+
+    // Pedidos de Hey U! Shop: el comprador crea y lee los suyos;
+    // el vendedor lee los suyos y marca "enviado"; el comprador marca
+    // "entregado" o cancela sin pagar; el operador (admin) confirma
+    // pagos y liquida.
+    match /orders/{orderId} {
+      allow read: if signedIn()
+        && (resource.data.buyerUid == request.auth.uid
+            || resource.data.sellerUid == request.auth.uid
+            || isAdmin());
+      allow create: if signedIn() && request.resource.data.buyerUid == request.auth.uid;
+      allow update: if signedIn() && (
+        // Vendedor: envío (y nada más)
+        (resource.data.sellerUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'sentAt']))
+        // Comprador: confirma entrega o cancela pendiente de pago
+        || (resource.data.buyerUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'deliveredAt'])
+          && request.resource.data.status in ['entregado', 'cancelado'])
+        // Operador de la plataforma: cualquier cambio de estado/pago
+        || isAdmin()
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Consentimientos legales: solo el dueño crea/lee/actualiza el suyo.
+    match /consents/{uid} {
+      allow read, create, update: if signedIn() && request.auth.uid == uid;
+      allow delete: if signedIn() && request.auth.uid == uid;
+    }
+
+    // Medios (fotos, videos, notas de voz, archivos, fotos de productos):
+    // guardados DENTRO de Firestore como base64 — plan gratuito, sin Storage.
+    // Pequeño: media/{id}.inline · Grande: media/{id} + media/{id}/chunks/{i}
+    match /media/{mediaId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.owner == request.auth.uid;
+      allow update: if false;
+      allow delete: if signedIn() && resource.data.owner == request.auth.uid;
+
+      match /chunks/{chunkId} {
+        allow read: if signedIn();
+        allow create, update: if signedIn()
+          && request.resource.data.owner == request.auth.uid;
+        allow delete: if signedIn() && resource.data.owner == request.auth.uid;
       }
     }
   }

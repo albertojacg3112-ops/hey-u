@@ -7,6 +7,7 @@ import type { StoryItem } from "./types";
 import { Avatar, EmptyState, PrimaryButton } from "./ui";
 import { Icon, HeyULogo } from "./icons";
 import { gradCss, timeAgo } from "./data";
+import { MImg, MVideo, useMediaSrc } from "./media-view";
 
 export function StoriesTab() {
   const { s, setStoryView, openCamera, setProfileOpen } = useStore();
@@ -106,8 +107,7 @@ function StoryComposer({ onClose }: { onClose: () => void }) {
 
   const publish = async () => {
     if (media) {
-      if (media.kind === "video") { toast("Los videos en estados llegan pronto; publica una foto"); return; }
-      await addStoryItem({ kind: "image", src: media.src });
+      await addStoryItem({ kind: media.kind, src: media.src });
     } else if (text.trim()) {
       await addStoryItem({ kind: "text", text: text.trim(), bg: bgList[bgIdx] });
     } else { toast("Escribe algo o agrega una foto"); return; }
@@ -136,20 +136,18 @@ function StoryComposer({ onClose }: { onClose: () => void }) {
                 <p className="text-xs text-dim">Escribe con fondos de colores</p>
               </div>
             </button>
-            <button onClick={() => openCamera({ mode: "photo", allowSwitch: true, maxDurationSec: 5, onCapture: (r) => { if (r.kind === "video") { toast("Los videos en estados llegan pronto"); return; } setStep("media"); setMedia({ src: r.src, kind: "image" }); } })}
+            <button onClick={() => openCamera({ mode: "photo", allowSwitch: true, maxDurationSec: 30, onCapture: (r) => { setStep("media"); setMedia({ src: r.src, kind: r.kind === "video" ? "video" : "image" }); } })}
               className="w-full flex items-center gap-3 p-4 rounded-3xl bg-surface border border-line active:scale-95 transition">
               <span className="w-12 h-12 rounded-2xl grad grid place-items-center text-white"><Icon name="camera" size={22} /></span>
               <div className="text-left">
-                <p className="font-semibold">Tomar una foto</p>
+                <p className="font-semibold">Tomar foto o video</p>
                 <p className="text-xs text-dim">Desaparece en 24 horas</p>
               </div>
             </button>
-            <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={(e) => {
-              const f = e.target.files?.[0]; if (!f) return;
-              const reader = new FileReader();
-              reader.onload = () => { setStep("media"); setMedia({ src: String(reader.result), kind: "image" }); };
-              reader.readAsDataURL(f);
-              e.target.value = "";
+            <input ref={fileRef} type="file" accept="image/*,video/*" className="hidden" onChange={(e) => {
+              const f = e.target.files?.[0]; e.target.value = ""; if (!f) return;
+              setStep("media");
+              setMedia({ src: URL.createObjectURL(f), kind: f.type.startsWith("video") ? "video" : "image" });
             }} />
             <button onClick={() => fileRef.current?.click()}
               className="w-full flex items-center gap-3 p-4 rounded-3xl bg-surface border border-line active:scale-95 transition">
@@ -184,8 +182,8 @@ function StoryComposer({ onClose }: { onClose: () => void }) {
       {step === "media" && media && (
         <div className="flex-1 grid place-items-center p-4 relative bg-black">
           {media.kind === "video"
-            ? <video src={media.src} controls className="max-h-[70vh] rounded-2xl" />
-            : <img src={media.src} alt="Estado" className="max-h-[70vh] rounded-2xl" />}
+            ? <MVideo src={media.src} controls playsInline className="max-h-[70vh] rounded-2xl" />
+            : <MImg src={media.src} alt="Estado" className="max-h-[70vh] rounded-2xl" />}
           <button onClick={() => { setMedia(null); setStep("choose"); }}
             className="absolute bottom-6 left-1/2 -translate-x-1/2 bg-white/10 text-white text-sm font-semibold px-5 py-2.5 rounded-full">
             Descartar y elegir otro
@@ -204,6 +202,11 @@ export function StoryViewer() {
   const [liked, setLiked] = useState<Record<string, boolean>>({});
   const barRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  // Resolución del medio del estado actual (hooks siempre antes de los returns)
+  const storyT = storyView ? s.stories.find((st) => st.userId === storyView.userId) : undefined;
+  const itemT = storyT && storyView ? storyT.items[Math.min(storyView.index, storyT.items.length - 1)] : undefined;
+  const srcResolved = useMediaSrc(itemT?.src);
 
   useEffect(() => {
     if (!storyView) return;
@@ -288,7 +291,7 @@ export function StoryViewer() {
         {item.kind === "video" || (item.src?.startsWith("data:video") ?? false) ? (
           <video
             ref={videoRef}
-            src={item.src}
+            src={srcResolved ?? undefined}
             className="absolute inset-0 w-full h-full object-contain"
             autoPlay playsInline muted
             onEnded={next}
@@ -296,7 +299,7 @@ export function StoryViewer() {
             onTimeUpdate={(e) => { if (e.currentTarget.currentTime >= 5) next(); }}
           />
         ) : item.kind === "image" && item.src ? (
-          <img src={item.src} alt="Estado" className="absolute inset-0 w-full h-full object-contain" />
+          <MImg src={item.src} alt="Estado" className="absolute inset-0 w-full h-full object-contain" />
         ) : (
           <div className="absolute inset-0 grid place-items-center px-10 text-center" style={{ background: item.bg ?? gradCss(["#8b5cf6", "#ec4899"]) }}>
             <p className="text-white text-3xl font-bold leading-snug">{item.text}</p>

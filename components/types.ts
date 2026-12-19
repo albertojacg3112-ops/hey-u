@@ -3,7 +3,7 @@ export type ID = string;
 
 export type MessageKind =
   | "text" | "image" | "video" | "audio" | "file"
-  | "contact" | "location" | "link" | "product" | "system";
+  | "contact" | "location" | "link" | "product" | "order" | "system";
 
 export interface LiveLoc { minutes: number; startedAt: number }
 
@@ -14,6 +14,11 @@ export interface LinkData { url: string; title: string; desc?: string; image?: s
 export interface FileData { name: string; size: string; mime: string }
 
 export interface ProductSnap { id: string; title: string; price: number; image: string }
+
+export interface OrderSnap {
+  orderId: string; productTitle: string; productImage?: string;
+  total: number; commissionPct: number; status: OrderStatus;
+}
 
 export interface Message {
   id: ID;
@@ -27,6 +32,7 @@ export interface Message {
   loc?: LocData;
   link?: LinkData;
   product?: ProductSnap;
+  order?: OrderSnap;
   time: number;
   expiresAt?: number;      // mensajes temporales
   status?: "sent" | "delivered" | "read";
@@ -118,7 +124,73 @@ export interface Channel {
   joined: boolean;
   ownerId?: ID;
   ownerName?: string;
+  hasCatalog?: boolean;
+  live?: LiveState | null;
+  lastContent?: string;
   posts?: { id: ID; uid: ID; name?: string; grad?: [string, string]; text: string; time: number }[];
+}
+
+// ============ Catálogo y ventas (producción) ============
+export interface CatalogProduct {
+  id: ID;
+  title: string;
+  price: number;              // MXN
+  image?: string;             // URL en Firebase Storage
+  desc?: string;
+  stock: number;              // -1 = ilimitado
+  active: boolean;            // visible en el catálogo
+  promoteInLive?: boolean;    // casilla: se promociona en el próximo directo
+  createdAt: number;
+}
+
+export type OrderStatus =
+  | "pendiente_pago"      // creada; el comprador debe pagar a la plataforma
+  | "pagado"              // la plataforma confirmó el pago del comprador
+  | "enviado"             // el vendedor marcó el envío
+  | "entregado"           // confirmado por el comprador
+  | "liquidado"           // la plataforma pagó al vendedor (menos comisión)
+  | "cancelado";
+
+export interface Order {
+  id: ID;
+  channelId: ID;
+  channelName?: string;
+  productId: ID;
+  productTitle: string;
+  productImage?: string;
+  qty: number;
+  unitPrice: number;
+  total: number;               // lo que paga el comprador
+  commissionPct: number;       // comisión aplicada al vendedor (5-40)
+  commissionAmount: number;    // MXN
+  sellerPayout: number;        // total - comisión
+  sellerUid: ID;
+  sellerName?: string;
+  sellerLevel?: number;
+  buyerUid: ID;
+  status: OrderStatus;
+  createdAt: number;
+  paidAt?: number;
+  deliveredAt?: number;
+  settledAt?: number;
+  paymentRef?: string;         // referencia de transferencia/confirmación
+  paymentMethod?: string;      // "transferencia" | "oxxo" | "mercadopago" | ...
+}
+
+// ============ Directos (live) ============
+export interface LiveState {
+  active: boolean;
+  hostUid: ID;
+  hostName?: string;
+  title?: string;
+  startedAt: number;
+  viewers: number;
+  featuredProductId?: ID;      // producto destacado bajo el video (banner estilo TikTok Shop)
+}
+
+export interface LiveProductBanner {
+  product: CatalogProduct;
+  sellerName?: string;
 }
 
 export interface CallRecord {
@@ -155,6 +227,32 @@ export interface Permissions {
   microphone: boolean;     // notas de voz y llamadas
   photos: boolean;         // guardar en el móvil / galería
   location: boolean;       // opcional: gente cerca, ubicación en vivo
+}
+
+// Consentimientos legales (con version del documento y fecha)
+export interface ConsentRecord {
+  version: string;         // p. ej. "tc-2.0"
+  at: number;              // fecha en ms
+  ip?: string;             // se llena desde la nube si se puede
+  userAgent?: string;
+}
+
+export interface Consents {
+  terms?: ConsentRecord;
+  privacy?: ConsentRecord;
+  age?: ConsentRecord;
+  marketing?: ConsentRecord;      // ofertas y promociones (opcional)
+  permissions?: Record<string, ConsentRecord>;
+}
+
+// Nivel del vendedor (comisión de la plataforma: 5% a 40%)
+export interface SellerLevel {
+  level: number;           // 1..5
+  name: string;            // Nuevo, Bronce, Plata, Oro, Diamante
+  commissionPct: number;   // comisión de la plataforma
+  minSales: number;        // ventas completadas para alcanzarlo
+  salesCount: number;      // ventas actuales del usuario
+  nextLevelSales?: number; // ventas para el siguiente nivel
 }
 
 export interface Prefs {
@@ -237,6 +335,7 @@ export interface State {
   acceptedTerms: boolean;
   acceptedPrivacy: boolean;
   ageConfirmed: boolean;
+  marketingOptIn: boolean;         // ofertas y promociones (consentimiento opcional)
   registeredAt: number;
   tourDone: boolean;               // tutorial visto
   permissions: Permissions;
@@ -252,6 +351,7 @@ export interface State {
   blocked: ID[];
   starred: StarredMsg[];
   parental: ParentalControls;
+  salesCount: number;              // ventas completadas como vendedor (nivel/comisión)
 }
 
 export type Tab = "chats" | "stories" | "feed" | "channels" | "calls";

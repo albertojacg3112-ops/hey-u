@@ -13,6 +13,16 @@ import * as cloud from "./cloud";
 
 const LS_KEY = "heyu_state_v6";
 
+// Convierte un data URI en Blob (para subirlo a Firebase Storage)
+function dataUriToBlob(dataUrl: string): Blob {
+  const [head, body] = dataUrl.split(",");
+  const mime = head.match(/:(.*?);/)?.[1] ?? "application/octet-stream";
+  const bin = atob(body);
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return new Blob([arr], { type: mime });
+}
+
 interface Toast { id: string; msg: string }
 
 interface CameraRequest {
@@ -49,7 +59,7 @@ interface StoreCtx {
   askInstall: () => void;
   authUid: string | null;
   // cuenta
-  register: (data: { name: string; permissions?: Partial<State["permissions"]>; email?: string; phone?: string }) => Promise<void>;
+  register: (data: { name: string; permissions?: Partial<State["permissions"]>; email?: string; phone?: string; marketingOptIn?: boolean }) => Promise<void>;
   loginExisting: (uidA: string, email?: string) => Promise<void>;
   logout: () => Promise<void>;
   deleteAccount: () => Promise<void>;
@@ -90,7 +100,9 @@ interface StoreCtx {
   // canales
   createChannel: (name: string, description: string) => Promise<ID>;
   toggleJoinChannel: (id: ID) => void;
-  postToChannel: (channelId: ID, text: string) => Promise<void>;
+  postToChannel: (channelId: ID, data: { text: string; kind?: "text" | "image" | "video" | "file" | "link" | "product"; media?: string; file?: { name: string; size: string; mime: string }; link?: { url: string; title: string; desc?: string; image?: string }; productId?: string }) => Promise<void>;
+  // ventas
+  setMarketingOptIn: (v: boolean) => void;
   resetApp: () => void;
 }
 
@@ -243,13 +255,41 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return () => unsub();
   }, [active, openChatId, authUid]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ================= Acciones =================
+  // ============ Resolver medios: sube a Storage lo capturado localmente ============
+  // data:/blob: → URL real de Firebase Storage; si no hay Storage configurado,
+  // las fotos pequeñas quedan como data URI comprimida (fallback).
+  const resolveMedia = useCallback(async (src?: string, kind?: string): Promise<string | undefined> => {
+    if (!src) return undefined;
+    const isLocal = src.startsWith("blob:") || src.startsWith("data:");
+    if (!isLocal) return src;
+    try {
+      const { uploadBlob } = await import("./storage");
+      const up = async (blob: Blob, folder: "images" | "videos" | "files") => (await uploadBlob(authUid ?? "anon", blob, folder)).url;
+      if (src.startsWith("blob:")) {
+        const blob = await (await fetch(src)).blob();
+        return await up(blob, kind === "video" ? "videos" : "images");
+      }
+      if (src.startsWith("data:video")) return await up(dataUriToBlob(src), "videos");
+      if (src.startsWith("data:audio")) return await up(dataUriToBlob(src), "files");
+      // Imagen en data URI: sube comprimida
+      if (src.length > 120_000) {
+        const compressed = await cloud.compressImage(src);
+        return await up(dataUriToBlob(compressed), "images");
+      }
+      return src; // imagen pequeña: se guarda inline
+    } catch {
+      // Sin Storage: fallback compresión para imágenes
+      return kind === "image" ? await cloud.compressImage(src) : undefined;
+    }
+  }, [authUid]);
+
   const contactById = useCallback((id: ID) => s?.contacts.find((c) => c.id === id), [s?.contacts]);
 
   const chatTitle = useCallback((chat: Chat) => {
     if (chat.type === "group") return chat.name ?? "Grupo";
     const other = chat.members[0];
     if (other === "me") return s?.me.name ?? "Tú";
+    if (other === cloud.PLATFORM_UID) return "Hey U! Oficial";
     const c = s?.contacts.find((x) => x.id === other);
     return c?.name ?? "Chat";
   }, [s?.contacts, s?.me.name]);
@@ -282,15 +322,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         : c)),
     }));
     try {
-      let media = msg.media;
-      if (media && media.startsWith("data:image") && media.length > 200_000) {
-        media = await cloud.compressImage(media);
-      }
+      const media = await resolveMedia(msg.media, msg.kind);
       await cloud.sendMessageCloud({ ...chat, members: chat.members }, authUid, { ...msg, media }, s.prefs.temporaryMsgs);
     } catch {
       toast("Sin conexión: el mensaje no se envió");
     }
-  }, [authUid, s, patchS, toast]);
+  }, [authUid, s, patchS, toast, resolveMedia]);
 
   const markRead = useCallback((chatId: ID) => {
     patchS((prev) => ({ ...prev, chats: prev.chats.map((c) => (c.id === chatId ? { ...c, unread: 0 } : c)) }));
@@ -329,10 +366,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   // ============ Feed ============
   const publishPost = useCallback(async (text: string, media?: string, mediaKind?: "image" | "video") => {
     if (!authUid || !s) return;
-    let m = media;
-    if (m && m.startsWith("data:image") && m.length > 200_000) m = await cloud.compressImage(m);
+    const m = await resolveMedia(media, mediaKind);
     await cloud.publishPostCloud(authUid, s.me.name || "Usuario", s.me.grad, text, m, mediaKind);
-  }, [authUid, s]);
+  }, [authUid, s, resolveMedia]);
 
   const likePost = useCallback((id: ID) => {
     patchS((prev) => ({
@@ -359,14 +395,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   // ============ Historias ============
   const addStoryItem = useCallback(async (item: { kind: "text" | "image" | "video"; src?: string; text?: string; bg?: string }) => {
     if (!authUid || !s) return;
-    let src = item.src;
-    if (src && src.startsWith("data:image") && src.length > 200_000) src = await cloud.compressImage(src);
+    const src = await resolveMedia(item.src, item.kind);
     await cloud.addStoryCloud(authUid, s.me.name || "Usuario", s.me.grad, {
-      kind: item.kind === "image" ? "image" : "text",
+      kind: item.kind === "text" ? "text" : item.kind,
       src, text: item.text, bg: item.bg,
     });
     toast("Estado publicado · desaparece en 24 h");
-  }, [authUid, s, toast]);
+  }, [authUid, s, toast, resolveMedia]);
 
   const markStorySeen = useCallback((userId: ID, itemId: ID) => {
     patchS((prev) => (prev.seenStories.includes(itemId) ? prev : { ...prev, seenStories: [...prev.seenStories, itemId] }));
@@ -392,13 +427,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     cloud.toggleJoinChannelCloud(id, authUid, !ch.joined);
   }, [authUid, s?.channels, patchS]);
 
-  const postToChannel = useCallback(async (channelId: ID, text: string) => {
+  const postToChannel = useCallback(async (channelId: ID, data: { text: string; kind?: "text" | "image" | "video" | "file" | "link" | "product"; media?: string; file?: { name: string; size: string; mime: string }; link?: { url: string; title: string; desc?: string; image?: string }; productId?: string }) => {
     if (!authUid || !s) return;
-    await cloud.postToChannelCloud(channelId, authUid, s.me.name || "Usuario", s.me.grad, text);
+    await cloud.postToChannelCloud(channelId, authUid, s.me.name || "Usuario", s.me.grad, data);
   }, [authUid, s]);
 
+  // ============ Consentimientos y datos de ventas ============
+  const setMarketingOptIn = useCallback((v: boolean) => {
+    patchS((prev) => ({ ...prev, marketingOptIn: v }));
+    if (authUid) cloud.saveConsents(authUid, { marketing: v ? { version: "mkt-1.0", at: Date.now() } : null });
+    toast(v ? "Recibirás ofertas y promociones" : "No recibirás ofertas ni promociones");
+  }, [authUid, patchS, toast]);
+
+  // Sincroniza ventas liquidadas del perfil (nivel y comisión)
+  useEffect(() => {
+    if (!active || !authUid) return;
+    cloud.getSalesCount(authUid).then((n) => patchS((prev) => ({ ...prev, salesCount: n }))).catch(() => {});
+  }, [active, authUid]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // ============ Cuenta ============
-  const register = useCallback(async (data: { name: string; permissions?: Partial<State["permissions"]>; email?: string; phone?: string }) => {
+  const register = useCallback(async (data: { name: string; permissions?: Partial<State["permissions"]>; email?: string; phone?: string; marketingOptIn?: boolean }) => {
     const u = cloud.currentAuthUid();
     if (!u) { toast("No hay sesión activa"); return; }
     const handle = (data.name.trim().toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12) || "usuario") + Math.floor(Math.random() * 90 + 10);
@@ -412,6 +460,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     });
     // ¿Nos invitó alguien? (enlace con ?inv=CODIGO)
     await cloud.processInviteCode(u);
+    // Prueba de consentimientos (Términos, Privacidad, edad, permisos, marketing)
+    const at = Date.now();
+    await cloud.saveConsents(u, {
+      terms: { version: "tc-2.0", at },
+      privacy: { version: "priv-2.0", at },
+      age: { version: "age-1.0", at },
+      marketing: data.marketingOptIn ? { version: "mkt-1.0", at } : null,
+      permissions: Object.fromEntries(Object.entries(data.permissions ?? {}).map(([k, v]) => [k, { version: "perm-1.0", at, granted: v }])),
+    });
     patchS((prev) => ({
       ...prev,
       onboarded: true,
@@ -419,7 +476,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       acceptedTerms: true,
       acceptedPrivacy: true,
       ageConfirmed: true,
-      registeredAt: Date.now(),
+      marketingOptIn: !!data.marketingOptIn,
+      registeredAt: at,
       email: data.email ?? prev.email,
       phone: data.phone ?? prev.phone,
       permissions: { ...prev.permissions, ...(data.permissions ?? {}) },
@@ -610,7 +668,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     deferredInstall, askInstall,
     authUid,
     register, loginExisting, logout, deleteAccount, updateMe, setAccent: (c: string) => patchS((prev) => ({ ...prev, accent: c })),
-    setPref, setPermission, acceptTerms, setTourDone,
+    setPref, setPermission, acceptTerms, setTourDone, setMarketingOptIn,
     blockContact, unblockContact, addImportedContacts, checkContactsOnHeyU, addEvent, deleteEvent, toggleGoing,
     starMsg, unstarMsg, setParental,
     contactById, chatTitle, chatOfContact,
@@ -623,7 +681,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [
     s, now, tab, openChatId, openChannelId, call, storyView, camera, profileOpen, settingsOpen,
     toasts, toast, deferredInstall, askInstall, authUid,
-    register, loginExisting, logout, deleteAccount, updateMe, setPref, setPermission, acceptTerms, setTourDone,
+    register, loginExisting, logout, deleteAccount, updateMe, setPref, setPermission, acceptTerms, setTourDone, setMarketingOptIn,
     blockContact, unblockContact, addImportedContacts, checkContactsOnHeyU, addEvent, deleteEvent, toggleGoing,
     starMsg, unstarMsg, setParental,
     contactById, chatTitle, chatOfContact, sendMessage, markRead, reactMsg, deleteMsg, createGroup,

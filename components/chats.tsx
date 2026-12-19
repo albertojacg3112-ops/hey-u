@@ -1,14 +1,20 @@
-// Módulo de Chats: lista, conversación, adjuntos, ubicación en vivo, notas de voz
+// Módulo de Chats: lista, conversación, adjuntos reales (Storage), ubicación
+// en vivo, notas de voz, tarjetas de pedido oficial y preview de enlaces
 "use client";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "./store";
-import type { Chat, Contact, ID, Message } from "./types";
+import type { Chat, Contact, ID, Message, Order } from "./types";
 import { Avatar, EmptyState, GroupAvatar, IconButton, MapPreview, Modal, Sheet, useEscape } from "./ui";
 import { Icon, HeyUBubble } from "./icons";
-import { dayLabel, fmtClock, fmtDayTime, fileSizeStr, gradCss, timeAgo } from "./data";
+import { dayLabel, fmtClock, fmtDayTime, fileSizeStr, gradCss, money, timeAgo } from "./data";
 import { WALLPAPERS, chatStyleClass } from "./theme";
 import { ContactInfo, GroupInfo } from "./contact-info";
 import { InviteModal, inviteText, smsHref } from "./invite";
+import { uploadMediaFile, uploadRecordedBlob } from "./storage";
+import { MImg, MVideo, MAudio, MFileLink } from "./media-view";
+import { PLATFORM_UID, subscribeOrderDoc } from "./cloud";
+import { ORDER_STATUS_TEXT } from "./commerce";
+import { RichTextWithPreview } from "./link-preview";
 
 function lastTime(chat: Chat): number {
   return chat.lastTime ?? chat.messages[chat.messages.length - 1]?.time ?? 0;
@@ -27,7 +33,7 @@ export function ChatList() {
     const list = [...s.chats].sort((a, b) => lastTime(b) - lastTime(a));
     if (!q) return list;
     return list.filter((c) => {
-      const title = c.type === "group" ? c.name ?? "" : s.contacts.find((x) => x.id === c.members[0])?.name ?? "";
+      const title = c.type === "group" ? c.name ?? "" : c.members[0] === PLATFORM_UID ? "Hey U! Oficial" : s.contacts.find((x) => x.id === c.members[0])?.name ?? "";
       const inMsgs = c.messages.some((m) => m.text?.toLowerCase().includes(q));
       return title.toLowerCase().includes(q) || inMsgs;
     });
@@ -60,7 +66,7 @@ export function ChatList() {
         )}
         {filtered.map((chat) => {
           const last = chat.messages[chat.messages.length - 1];
-          const title = chat.type === "group" ? chat.name ?? "Grupo" : s.contacts.find((c) => c.id === chat.members[0])?.name ?? "Chat";
+          const title = chat.type === "group" ? chat.name ?? "Grupo" : chat.members[0] === PLATFORM_UID ? "Hey U! Oficial" : s.contacts.find((c) => c.id === chat.members[0])?.name ?? "Chat";
           const contact = chat.type === "dm" ? s.contacts.find((c) => c.id === chat.members[0]) : undefined;
           const online = chat.type === "dm" && contact?.online;
           const active = chat.id === openChatId;
@@ -270,7 +276,7 @@ function GroupCreator({ open, onClose }: { open: boolean; onClose: () => void })
 
 // ============ Vista de conversación ============
 export function ChatView({ chatId }: { chatId: ID }) {
-  const { s, openChat, contactById, chatTitle, sendMessage, markRead, reactMsg, setCall, openCamera, toast, starMsg, unblockContact, blockContact } = useStore();
+  const { s, authUid, openChat, contactById, chatTitle, sendMessage, markRead, reactMsg, setCall, openCamera, toast, starMsg, unblockContact, blockContact } = useStore();
   const chat = s.chats.find((c) => c.id === chatId);
   const [input, setInput] = useState("");
   const [attachOpen, setAttachOpen] = useState(false);
@@ -278,6 +284,8 @@ export function ChatView({ chatId }: { chatId: ID }) {
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recSec, setRecSec] = useState(0);
+  const [uploading, setUploading] = useState<string | null>(null);
+  const [voiceUploading, setVoiceUploading] = useState(false);
   const [lightbox, setLightbox] = useState<Message | null>(null);
   const [menuMsg, setMenuMsg] = useState<Message | null>(null);
   const [infoOpen, setInfoOpen] = useState(false);
@@ -313,12 +321,19 @@ export function ChatView({ chatId }: { chatId: ID }) {
       const rec = new MediaRecorder(stream);
       recChunks.current = [];
       rec.ondataavailable = (e) => { if (e.data.size) recChunks.current.push(e.data); };
-      rec.onstop = () => {
+      rec.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
         const blob = new Blob(recChunks.current, { type: "audio/webm" });
-        const reader = new FileReader();
-        reader.onload = () => sendMessage(chat.id, { kind: "audio", media: String(reader.result), durationSec: recSecRef.current });
-        reader.readAsDataURL(blob);
+        setVoiceUploading(true);
+        try {
+          // Sube la nota de voz real a Firebase Storage
+          const myUid = authUid ?? "anon";
+          const url = await uploadRecordedBlob(myUid, blob, "audio");
+          await sendMessage(chat.id, { kind: "audio", media: url, durationSec: recSecRef.current });
+        } catch {
+          toast("No se pudo subir la nota de voz; revisa tu conexión");
+        }
+        setVoiceUploading(false);
       };
       rec.start(250);
       recRef.current = rec;
@@ -342,15 +357,18 @@ export function ChatView({ chatId }: { chatId: ID }) {
     return () => window.clearInterval(iv);
   }, [recording]);
 
-  const sendMediaFile = (file: File) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const uri = String(reader.result);
-      if (file.type.startsWith("video")) sendMessage(chat.id, { kind: "video", media: uri });
-      else if (file.type.startsWith("image")) sendMessage(chat.id, { kind: "image", media: uri });
-      else sendMessage(chat.id, { kind: "file", file: { name: file.name, size: fileSizeStr(file.size), mime: file.type }, media: uri });
-    };
-    reader.readAsDataURL(file);
+  const sendMediaFile = async (file: File) => {
+    if (!authUid) return;
+    setUploading("Subiendo…");
+    try {
+      const res = await uploadMediaFile(authUid, file, (pct) => setUploading(`${pct}%`));
+      if (res.kind === "video") await sendMessage(chat.id, { kind: "video", media: res.url });
+      else if (res.kind === "image") await sendMessage(chat.id, { kind: "image", media: res.url });
+      else await sendMessage(chat.id, { kind: "file", file: { name: file.name, size: fileSizeStr(file.size), mime: file.type }, media: res.url });
+    } catch (e: any) {
+      toast(e?.message ?? "No se pudo subir el archivo");
+    }
+    setUploading(null);
   };
 
   return (
@@ -383,6 +401,14 @@ export function ChatView({ chatId }: { chatId: ID }) {
       {/* Mensajes */}
       <div className="flex-1 overflow-y-auto px-3 py-3 space-y-1"
         style={wallpaper && wallpaper.css !== "none" ? { backgroundImage: wallpaper.css, backgroundSize: wallpaper.id === "diagonal" ? undefined : "22px 22px" } : undefined}>
+        {(uploading || voiceUploading) && (
+          <div className="flex justify-center py-1">
+            <span className="text-[11px] font-semibold text-white bg-white/10 rounded-full px-3 py-1.5 flex items-center gap-2">
+              <span className="w-3 h-3 rounded-full border-2 border-white/30 border-t-white animate-spin" />
+              {uploading ? `Subiendo ${uploading}` : "Subiendo nota de voz…"}
+            </span>
+          </div>
+        )}
         {isBlocked && (
           <div className="flex justify-center py-2">
             <div className="bg-rose-500/10 border border-rose-500/30 rounded-2xl px-4 py-2.5 text-center max-w-[85%]">
@@ -469,8 +495,8 @@ export function ChatView({ chatId }: { chatId: ID }) {
           </div>
           <div className="flex-1 grid place-items-center p-4" onClick={(e) => e.stopPropagation()}>
             {lightbox.kind === "video"
-              ? <video src={lightbox.media} controls autoPlay className="max-w-full max-h-full rounded-2xl" />
-              : <img src={lightbox.media} alt="Adjunto" className="max-w-full max-h-full rounded-2xl" />}
+              ? <MVideo src={lightbox.media} controls autoPlay playsInline className="max-w-full max-h-full rounded-2xl" />
+              : <MImg src={lightbox.media} alt="Adjunto" className="max-w-full max-h-full rounded-2xl" />}
           </div>
           <div className="p-4" />
         </div>
@@ -517,6 +543,43 @@ function StatusTicks({ msg, mine }: { msg: Message; mine: boolean }) {
   return <Icon name="checkCheck" size={13} className={msg.status === "read" ? "text-sky-400 shrink-0" : "opacity-70 shrink-0"} />;
 }
 
+// ============ Tarjeta oficial de pedido (Hey U! Shop) ============
+// Muestra los detalles de pago de la plataforma y el estado REAL del
+// pedido, sincronizado en vivo desde la colección `orders`.
+function OrderMessageCard({ snap, text }: { snap?: Message["order"]; text?: string }) {
+  const [order, setOrder] = useState<Order | null>(null);
+  useEffect(() => {
+    if (!snap?.orderId) return;
+    return subscribeOrderDoc(snap.orderId, setOrder);
+  }, [snap?.orderId]);
+  const status = order?.status ?? snap?.status ?? "pendiente_pago";
+  const total = order?.total ?? snap?.total ?? 0;
+  const folio = (order?.id ?? snap?.orderId ?? "").slice(0, 8).toUpperCase();
+  return (
+    <div className="w-[250px] rounded-2xl overflow-hidden border border-blue-500/40 bg-[#0e1630]">
+      <div className="flex items-center gap-2 px-3 py-2" style={{ background: "#2563eb" }}>
+        <span className="w-7 h-7 rounded-full bg-white/20 grid place-items-center text-white"><Icon name="cart" size={15} /></span>
+        <div className="flex-1 min-w-0">
+          <p className="text-[12px] font-bold text-white">Hey U! Shop</p>
+          <p className="text-[10px] text-white/80">Pedido #{folio} · {ORDER_STATUS_TEXT[status] ?? status}</p>
+        </div>
+      </div>
+      <div className="p-3">
+        {(order?.productImage || snap?.productImage) && (
+          <MImg src={order?.productImage ?? snap?.productImage} alt={order?.productTitle ?? snap?.productTitle}
+            className="w-full h-20 object-cover rounded-xl mb-2" />
+        )}
+        <p className="text-[13px] font-semibold leading-snug">{order?.productTitle ?? snap?.productTitle}</p>
+        <p className="text-[15px] font-bold mt-0.5" style={{ color: "#60a5fa" }}>{money(total)} <span className="text-[10px] text-dim font-medium">MXN</span></p>
+        {status === "pendiente_pago" && text && (
+          <p className="text-[11px] text-ink/75 mt-2 whitespace-pre-wrap leading-relaxed max-h-40 overflow-y-auto">{text}</p>
+        )}
+        <p className="text-[10px] text-dim mt-2">El pago se hace a la cuenta oficial de Hey U!; la plataforma le transfiere al vendedor cuando confirmas la entrega.</p>
+      </div>
+    </div>
+  );
+}
+
 function MessageBubble({ msg, chat, onOpenLightbox, onLongPress }: {
   msg: Message; chat: Chat;
   onOpenLightbox: (m: Message) => void;
@@ -524,6 +587,7 @@ function MessageBubble({ msg, chat, onOpenLightbox, onLongPress }: {
 }) {
   const { s, authUid, contactById } = useStore();
   const mine = msg.from === authUid || (msg.from === "me" && !authUid);
+  const isPlatform = msg.from === PLATFORM_UID;
   const author = contactById(msg.from);
   const pressTimer = useRef<number | null>(null);
 
@@ -547,12 +611,13 @@ function MessageBubble({ msg, chat, onOpenLightbox, onLongPress }: {
 
   let body: React.ReactNode = null;
   switch (msg.kind) {
-    case "text": body = <p className="text-[14.5px] leading-snug whitespace-pre-wrap break-words">{msg.text}</p>; break;
+    case "text": body = <RichTextWithPreview text={msg.text} compact />; break;
+    case "order": body = <OrderMessageCard snap={msg.order} text={msg.text} />; break;
     case "image":
       body = (
         <>
           <button onClick={() => onOpenLightbox(msg)} className="block">
-            <img src={msg.media} alt="Foto" className="rounded-xl max-h-64 object-cover" />
+            <MImg src={msg.media} alt="Foto" className="rounded-xl max-h-64 object-cover" />
           </button>
           {mediaTime}
         </>
@@ -561,7 +626,7 @@ function MessageBubble({ msg, chat, onOpenLightbox, onLongPress }: {
     case "video":
       body = (
         <>
-          <video src={msg.media} controls className="rounded-xl max-h-64" onClick={(e) => e.stopPropagation()} />
+          <MVideo src={msg.media} controls className="rounded-xl max-h-64" onClick={(e) => e.stopPropagation()} />
           {mediaTime}
         </>
       );
@@ -578,7 +643,7 @@ function MessageBubble({ msg, chat, onOpenLightbox, onLongPress }: {
             </div>
           </div>
           <div className="flex items-center gap-2 mt-1">
-            <audio src={msg.media} controls className="h-8 w-full max-w-[210px]" />
+            <MAudio src={msg.media} controls className="h-8 w-full max-w-[210px]" />
           </div>
           {mediaTime}
         </div>
@@ -587,13 +652,15 @@ function MessageBubble({ msg, chat, onOpenLightbox, onLongPress }: {
     case "file":
       body = (
         <>
-          <div className="flex items-center gap-3 min-w-[200px]">
-            <span className="w-10 h-10 rounded-xl bg-white/10 grid place-items-center shrink-0"><Icon name="file" size={20} /></span>
-            <div className="min-w-0">
-              <p className="text-sm font-medium truncate max-w-[180px]">{msg.file?.name}</p>
-              <p className="text-[11px] opacity-70">{msg.file?.size}</p>
+          <MFileLink href={msg.media} downloadName={msg.file?.name}>
+            <div className="flex items-center gap-3 min-w-[200px]">
+              <span className="w-10 h-10 rounded-xl bg-white/10 grid place-items-center shrink-0"><Icon name="file" size={20} /></span>
+              <div className="min-w-0">
+                <p className="text-sm font-medium truncate max-w-[180px]">{msg.file?.name}</p>
+                <p className="text-[11px] opacity-70">{msg.file?.size} · toca para descargar</p>
+              </div>
             </div>
-          </div>
+          </MFileLink>
           {mediaTime}
         </>
       );
@@ -637,6 +704,10 @@ function MessageBubble({ msg, chat, onOpenLightbox, onLongPress }: {
       body = (
         <>
           <a href={msg.link?.url} target="_blank" rel="noreferrer" className="block w-[230px] rounded-xl overflow-hidden border border-white/20" onClick={(e) => e.stopPropagation()}>
+            {msg.link?.image && (
+              <img src={msg.link.image} alt={msg.link?.title} className="w-full h-28 object-cover" loading="lazy"
+                onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }} />
+            )}
             <div className="h-1.5" style={{ background: gradCss(["#8b5cf6", "#22d3ee"]) }} />
             <div className="p-3 bg-black/20">
               <p className="text-[10px] opacity-70 truncate">{msg.link?.url}</p>
@@ -673,7 +744,9 @@ function MessageBubble({ msg, chat, onOpenLightbox, onLongPress }: {
           style={mine ? { background: "var(--bubble-me)", color: "var(--bubble-text)", fontWeight: "var(--bubble-bold)" as any } : undefined}
         >
           {chat.type === "group" && !mine && (
-            <p className="text-[11px] font-bold mb-0.5" style={{ color: mine ? "#fff" : "var(--accent)" }}>{author?.name?.split(" ")[0] ?? "Miembro"}</p>
+            <p className="text-[11px] font-bold mb-0.5" style={{ color: mine ? "#fff" : "var(--accent)" }}>
+              {isPlatform ? "Hey U! Oficial" : author?.name?.split(" ")[0] ?? "Miembro"}
+            </p>
           )}
           {body}
         </div>
@@ -686,35 +759,32 @@ function MessageBubble({ msg, chat, onOpenLightbox, onLongPress }: {
 function AttachmentSheet({ open, onClose, chatId, onOpenLocation }: {
   open: boolean; onClose: () => void; chatId: ID; onOpenLocation: () => void;
 }) {
-  const { sendMessage, openCamera, toast } = useStore();
+  const { sendMessage, openCamera, authUid, toast } = useStore();
   const fileRef = useRef<HTMLInputElement | null>(null);
   const mediaRef = useRef<HTMLInputElement | null>(null);
+  const [pct, setPct] = useState<number | null>(null);
 
-  const onFiles = (e: React.ChangeEvent<HTMLInputElement>, kind: "media" | "file") => {
+  const onFiles = async (e: React.ChangeEvent<HTMLInputElement>, kind: "media" | "file") => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 600_000) {
-      toast("Archivo demasiado grande para esta versión (máx ~600 KB)");
-      e.target.value = "";
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const uri = String(reader.result);
-      if (kind === "media") {
-        sendMessage(chatId, file.type.startsWith("video") ? { kind: "video", media: uri } : { kind: "image", media: uri });
-      } else {
-        sendMessage(chatId, { kind: "file", file: { name: file.name, size: fileSizeStr(file.size), mime: file.type }, media: uri.startsWith("data:image") ? uri : undefined });
-      }
-    };
-    reader.readAsDataURL(file);
     e.target.value = "";
+    if (!file || !authUid) return;
+    setPct(0);
     onClose();
+    try {
+      // Subida real a Firebase Storage (fotos hasta 12 MB, videos hasta 200 MB, archivos 25 MB)
+      const res = await uploadMediaFile(authUid, file, setPct);
+      if (res.kind === "video") await sendMessage(chatId, { kind: "video", media: res.url });
+      else if (res.kind === "image") await sendMessage(chatId, { kind: "image", media: res.url });
+      else await sendMessage(chatId, { kind: "file", file: { name: file.name, size: fileSizeStr(file.size), mime: file.type }, media: res.url });
+    } catch (err: any) {
+      toast(err?.message ?? "No se pudo subir el archivo");
+    }
+    setPct(null);
   };
 
   const options = [
     { icon: "image", label: "Galería", color: "#8b5cf6", fn: () => mediaRef.current?.click() },
-    { icon: "camera", label: "Cámara", color: "#ec4899", fn: () => { onClose(); openCamera({ mode: "photo", allowSwitch: true, onCapture: (r) => { if (r.kind === "image") sendMessage(chatId, { kind: "image", media: r.src }); else toast("Los videos en chats llegan pronto"); } }); } },
+    { icon: "camera", label: "Cámara", color: "#ec4899", fn: () => { onClose(); openCamera({ mode: "photo", allowSwitch: true, onCapture: (r) => { if (r.kind === "video") void sendVideoBlob(r.src); else sendMessage(chatId, { kind: "image", media: r.src }); } }); } },
     { icon: "file", label: "Archivo", color: "#22d3ee", fn: () => fileRef.current?.click() },
     { icon: "pin", label: "Ubicación", color: "#22c55e", fn: () => { onClose(); onOpenLocation(); } },
     { icon: "link", label: "Invitación", color: "#6366f1", fn: () => {
@@ -723,11 +793,32 @@ function AttachmentSheet({ open, onClose, chatId, onOpenLocation }: {
     } },
   ];
 
+  // Video grabado con la cámara: sube el blob a Storage
+  const sendVideoBlob = async (blobOrUrl: string) => {
+    try {
+      let url = blobOrUrl;
+      if (blobOrUrl.startsWith("blob:") || blobOrUrl.startsWith("data:")) {
+        const blob = await (await fetch(blobOrUrl)).blob();
+        const { uploadRecordedBlob } = await import("./storage");
+        url = await uploadRecordedBlob(authUid ?? "anon", blob, "video");
+      }
+      await sendMessage(chatId, { kind: "video", media: url });
+    } catch { toast("No se pudo subir el video"); }
+  };
+
   return (
     <>
-      <input ref={fileRef} type="file" className="hidden" onChange={(e) => onFiles(e, "file")} />
-      <input ref={mediaRef} type="file" accept="image/*,video/*" className="hidden" onChange={(e) => onFiles(e, "media")} />
+      <input ref={fileRef} type="file" className="hidden" onChange={(e) => void onFiles(e, "file")} />
+      <input ref={mediaRef} type="file" accept="image/*,video/*" className="hidden" onChange={(e) => void onFiles(e, "media")} />
       <Sheet open={open} onClose={onClose} title="Adjuntar">
+        {pct !== null && (
+          <div className="flex items-center gap-2.5 mb-3">
+            <div className="flex-1 h-1.5 rounded-full bg-white/10 overflow-hidden">
+              <div className="h-full grad rounded-full transition-all" style={{ width: `${pct}%` }} />
+            </div>
+            <span className="text-[11px] text-dim">{pct}%</span>
+          </div>
+        )}
         <div className="grid grid-cols-3 gap-3">
           {options.map((o) => (
             <button key={o.label} onClick={o.fn} className="flex flex-col items-center gap-2 p-3 rounded-2xl hover:bg-white/5 active:scale-95 transition">
@@ -738,6 +829,7 @@ function AttachmentSheet({ open, onClose, chatId, onOpenLocation }: {
             </button>
           ))}
         </div>
+        <p className="text-[11px] text-dim mt-3 text-center">Fotos hasta 12 MB · Videos hasta 200 MB · Archivos hasta 25 MB</p>
       </Sheet>
     </>
   );

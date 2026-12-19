@@ -17,9 +17,9 @@ import {
   serverTimestamp, setDoc, updateDoc, where, writeBatch,
   type Firestore,
 } from "firebase/firestore";
-import { FIREBASE_CONFIG, PHONE_HASH_SALT, PHONE_ENABLED, fbConfigured, USE_EMULATOR } from "./firebase-config";
+import { FIREBASE_CONFIG, PHONE_HASH_SALT, PHONE_ENABLED, fbConfigured, USE_EMULATOR, RTC_ICE_SERVERS } from "./firebase-config";
 import { uid as localUid } from "./data";
-import type { Channel, Chat, Contact, ID, Message, Post, Story, StoryItem } from "./types";
+import type { CatalogProduct, Channel, Chat, Contact, ID, Message, Order, OrderStatus, Post, Story, StoryItem, LiveState } from "./types";
 
 // ---------- Inicialización perezosa ----------
 let _auth: Auth | null = null;
@@ -28,22 +28,13 @@ let _db: Firestore | null = null;
 export function fb(): { auth: Auth; db: Firestore } | null {
   if (!fbConfigured || typeof window === "undefined") return null;
   if (!_auth) {
-    try {
-      const app = getApps().length ? getApp() : initializeApp(FIREBASE_CONFIG);
-      _auth = getAuth(app);
-      _db = getFirestore(app);
-      if (USE_EMULATOR) {
-        // Laboratorio local: usa los emuladores de Firebase (no toca la nube real)
-        connectAuthEmulator(_auth, "http://localhost:9099");
-        connectFirestoreEmulator(_db, "localhost", 8080);
-      }
-    } catch {
-      // Si la nube no puede iniciar en este dispositivo (almacenamiento dañado,
-      // navegador muy viejo, IndexedDB bloqueado...), la app NO se cae:
-      // sigue abriendo en modo invitado y la nube se reintentará luego.
-      _auth = null;
-      _db = null;
-      return null;
+    const app = getApps().length ? getApp() : initializeApp(FIREBASE_CONFIG);
+    _auth = getAuth(app);
+    _db = getFirestore(app);
+    if (USE_EMULATOR) {
+      // Laboratorio local: usa los emuladores de Firebase (no toca la nube real)
+      connectAuthEmulator(_auth, "http://localhost:9099");
+      connectFirestoreEmulator(_db, "localhost", 8080);
     }
   }
   return { auth: _auth!, db: _db! };
@@ -116,17 +107,11 @@ export interface UserProfile {
 
 // ---------- Autenticación ----------
 export function onAuth(cb: (user: { uid: string; email?: string; phone?: string } | null) => void): () => void {
-  try {
-    const f = fb();
-    if (!f) { cb(null); return () => {}; }
-    return onAuthStateChanged(f.auth, (u) => {
-      cb(u ? { uid: u.uid, email: u.email ?? undefined, phone: u.phoneNumber ?? undefined } : null);
-    });
-  } catch {
-    // Nunca dejar que un error de la nube tire la app completa al arrancar.
-    cb(null);
-    return () => {};
-  }
+  const f = fb();
+  if (!f) { cb(null); return () => {}; }
+  return onAuthStateChanged(f.auth, (u) => {
+    cb(u ? { uid: u.uid, email: u.email ?? undefined, phone: u.phoneNumber ?? undefined } : null);
+  });
 }
 
 export function currentAuthUid(): string | null {
@@ -380,6 +365,13 @@ function msgFromDoc(id: string, d: any): Message {
     kind: d.kind ?? "text",
     text: d.text,
     media: d.media,
+    durationSec: d.durationSec,
+    file: d.file,
+    loc: d.loc,
+    contactRef: d.contactRef,
+    link: d.link,
+    product: d.product,
+    order: d.order,
     time: tsMillis(d.at) || Date.now(),
     expiresAt: tsMillis(d.expiresAt) || undefined,
     reaction: d.reaction,
@@ -412,12 +404,15 @@ const TTL_HOURS: Record<string, number> = { off: 0, "24h": 24, "7d": 168, "90d":
 export async function sendMessageCloud(chat: Chat, myUid: ID, msg: Partial<Message>, temporaryMsgs: string): Promise<void> {
   const f = fb(); if (!f) throw new Error("Sin conexión");
   const members = [myUid, ...chat.members];
+  const lastLabel = msg.text
+    ?? (msg.kind === "image" ? "Foto" : msg.kind === "video" ? "Video" : msg.kind === "audio" ? "Nota de voz"
+      : msg.kind === "file" ? `Archivo: ${msg.file?.name ?? ""}` : msg.kind === "order" ? "Pedido Hey U! Shop" : "Mensaje");
   await setDoc(doc(f.db, "chats", chat.id), {
     type: chat.type,
     members,
     name: chat.name ?? null,
     lastFrom: myUid,
-    lastText: msg.text ?? (msg.kind === "image" ? "Foto" : "Mensaje"),
+    lastText: lastLabel.slice(0, 90),
     lastAt: serverTimestamp(),
   }, { merge: true });
   const ttl = TTL_HOURS[temporaryMsgs] ?? 0;
@@ -425,11 +420,20 @@ export async function sendMessageCloud(chat: Chat, myUid: ID, msg: Partial<Messa
   const data: any = { from: myUid, kind: msg.kind ?? "text", at };
   if (msg.text) data.text = msg.text;
   if (msg.media) data.media = msg.media;
+  if (msg.durationSec) data.durationSec = msg.durationSec;
+  if (msg.file) data.file = msg.file;
+  if (msg.loc) data.loc = msg.loc;
+  if (msg.contactRef) data.contactRef = msg.contactRef;
+  if (msg.link) data.link = msg.link;
+  if (msg.product) data.product = msg.product;
+  if (msg.order) data.order = msg.order;
   if (ttl > 0) data.expiresAt = new Date(at.getTime() + ttl * 3_600_000);
   await addDoc(collection(f.db, "chats", chat.id, "messages"), data);
   // Los DM crean amistad mutua
   if (chat.type === "dm") {
-    for (const other of chat.members) await linkFriends(myUid, other);
+    for (const other of chat.members) {
+      if (other !== PLATFORM_UID) await linkFriends(myUid, other);
+    }
   }
 }
 
@@ -540,7 +544,7 @@ export function subscribeStories(cb: (stories: Story[]) => void): () => void {
   }, () => cb([]));
 }
 
-export async function addStoryCloud(myUid: ID, name: string, grad: [string, string], item: { kind: "text" | "image"; src?: string; text?: string; bg?: string }): Promise<void> {
+export async function addStoryCloud(myUid: ID, name: string, grad: [string, string], item: { kind: "text" | "image" | "video"; src?: string; text?: string; bg?: string }): Promise<void> {
   const f = fb(); if (!f) throw new Error("Sin conexión");
   const at = new Date();
   const data: any = { uid: myUid, name, grad, kind: item.kind, at, expiresAt: new Date(at.getTime() + 86_400_000), seenBy: [] };
@@ -560,6 +564,15 @@ export async function markStorySeenCloud(storyItemIds: string[], myUid: ID): Pro
 // ---------- Canales ----------
 function channelFromDoc(id: string, d: any, myUid: ID): Channel {
   const members: string[] = d.members ?? [];
+  const live = d.live && d.live.active ? {
+    active: true,
+    hostUid: d.live.hostUid ?? "",
+    hostName: d.live.hostName ?? "",
+    title: d.live.title ?? "",
+    startedAt: tsMillis(d.live.startedAt),
+    viewers: d.live.viewers ?? 0,
+    featuredProductId: d.live.featuredProductId ?? undefined,
+  } : null;
   return {
     id,
     name: d.name ?? "Canal",
@@ -572,6 +585,9 @@ function channelFromDoc(id: string, d: any, myUid: ID): Channel {
     ownerId: d.ownerId ?? "",
     ownerName: d.ownerName ?? "",
     verified: false,
+    hasCatalog: Boolean(d.hasCatalog),
+    live,
+    lastContent: d.lastContent ?? "",
     posts: [],
   } as Channel;
 }
@@ -601,18 +617,413 @@ export async function toggleJoinChannelCloud(channelId: ID, myUid: ID, join: boo
   });
 }
 
-export function subscribeChannelMessages(channelId: ID, cb: (msgs: any[]) => void): () => void {
+export interface ChannelMsg {
+  id: string;
+  uid: string;
+  name: string;
+  grad?: [string, string];
+  text: string;
+  kind: "text" | "image" | "video" | "file" | "link" | "product";
+  media?: string;
+  file?: { name: string; size: string; mime: string };
+  link?: { url: string; title: string; desc?: string; image?: string };
+  productId?: string;
+  time: number;
+}
+
+export function subscribeChannelMessages(channelId: ID, cb: (msgs: ChannelMsg[]) => void): () => void {
   const f = fb(); if (!f) { cb([]); return () => {}; }
   const q = query(collection(f.db, "channels", channelId, "messages"), orderBy("at", "desc"), limit(80));
   return onSnapshot(q, (snap) => {
-    cb(snap.docs.map((d) => ({
-      id: d.id, uid: d.data().uid, name: d.data().name ?? "", grad: d.data().grad,
-      text: d.data().text ?? "", time: tsMillis(d.data().at),
-    })).reverse());
+    cb(snap.docs.map((d) => {
+      const x = d.data();
+      return {
+        id: d.id, uid: x.uid, name: x.name ?? "", grad: x.grad,
+        text: x.text ?? "", kind: x.kind ?? "text", media: x.media,
+        file: x.file, link: x.link, productId: x.productId,
+        time: tsMillis(x.at),
+      };
+    }).reverse());
   }, () => cb([]));
 }
 
-export async function postToChannelCloud(channelId: ID, myUid: ID, name: string, grad: [string, string], text: string): Promise<void> {
+export interface ChannelPostData {
+  text: string;
+  kind?: ChannelMsg["kind"];
+  media?: string;
+  file?: { name: string; size: string; mime: string };
+  link?: { url: string; title: string; desc?: string; image?: string };
+  productId?: string;
+}
+
+export async function postToChannelCloud(channelId: ID, myUid: ID, name: string, grad: [string, string], data: ChannelPostData): Promise<void> {
   const f = fb(); if (!f) throw new Error("Sin conexión");
-  await addDoc(collection(f.db, "channels", channelId, "messages"), { uid: myUid, name, grad, text, at: serverTimestamp() });
+  const payload: any = { uid: myUid, name, grad, text: data.text, kind: data.kind ?? "text", at: serverTimestamp() };
+  if (data.media) payload.media = data.media;
+  if (data.file) payload.file = data.file;
+  if (data.link) payload.link = data.link;
+  if (data.productId) payload.productId = data.productId;
+  await addDoc(collection(f.db, "channels", channelId, "messages"), payload);
+}
+
+// Actualiza la tarjeta "último contenido" del canal para la lista
+export async function touchChannelLast(channelId: ID, text: string): Promise<void> {
+  const f = fb(); if (!f) return;
+  try { await updateDoc(doc(f.db, "channels", channelId), { lastContent: text.slice(0, 90), lastAt: serverTimestamp() }); } catch { /* */ }
+}
+
+// ============ Catálogo de productos (canal vendedor) ============
+export function subscribeProducts(channelId: ID, cb: (products: CatalogProduct[]) => void): () => void {
+  const f = fb(); if (!f) { cb([]); return () => {}; }
+  const q = query(collection(f.db, "channels", channelId, "products"), orderBy("createdAt", "desc"), limit(120));
+  return onSnapshot(q, (snap) => {
+    cb(snap.docs.map((d) => {
+      const x = d.data();
+      return {
+        id: d.id, title: x.title ?? "Producto", price: x.price ?? 0, image: x.image,
+        desc: x.desc ?? "", stock: x.stock ?? -1, active: x.active ?? true,
+        promoteInLive: x.promoteInLive ?? false, createdAt: tsMillis(x.createdAt),
+      };
+    }));
+  }, () => cb([]));
+}
+
+export async function addProductCloud(channelId: ID, product: Omit<CatalogProduct, "id" | "createdAt">): Promise<string> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  const ref = await addDoc(collection(f.db, "channels", channelId, "products"), {
+    title: product.title, price: product.price, image: product.image ?? null,
+    desc: product.desc ?? "", stock: product.stock ?? -1, active: true,
+    promoteInLive: product.promoteInLive ?? false, createdAt: serverTimestamp(),
+  });
+  await updateDoc(doc(f.db, "channels", channelId), { hasCatalog: true });
+  return ref.id;
+}
+
+export async function updateProductCloud(channelId: ID, productId: ID, patch: Partial<CatalogProduct>): Promise<void> {
+  const f = fb(); if (!f) return;
+  const clean: any = {};
+  for (const [k, v] of Object.entries(patch)) if (v !== undefined) clean[k] = v;
+  try { await updateDoc(doc(f.db, "channels", channelId, "products", productId), clean); } catch { /* */ }
+}
+
+export async function deleteProductCloud(channelId: ID, productId: ID): Promise<void> {
+  const f = fb(); if (!f) return;
+  try { await deleteDoc(doc(f.db, "channels", channelId, "products", productId)); } catch { /* */ }
+}
+
+// Productos marcados con "promocionar en directo"
+export async function setPromotedProducts(channelId: ID, productIds: ID[], featuredId?: ID): Promise<void> {
+  const f = fb(); if (!f) return;
+  const batch = writeBatch(f.db);
+  batch.update(doc(f.db, "channels", channelId), { featuredProductId: featuredId ?? null });
+  try { await batch.commit(); } catch { /* */ }
+}
+
+// ============ Directos (WebRTC + señalización Firestore) ============
+export async function startLiveCloud(channelId: ID, myUid: ID, hostName: string, title: string, featuredProductId?: ID): Promise<void> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  await updateDoc(doc(f.db, "channels", channelId), {
+    live: {
+      active: true, hostUid: myUid, hostName, title: title.slice(0, 80),
+      startedAt: serverTimestamp(), viewers: 0, featuredProductId: featuredProductId ?? null,
+    },
+  });
+}
+
+export async function stopLiveCloud(channelId: ID): Promise<void> {
+  const f = fb(); if (!f) return;
+  await updateDoc(doc(f.db, "channels", channelId), {
+    live: { active: false, hostUid: "", startedAt: null, viewers: 0, featuredProductId: null },
+  });
+  await clearLiveViewers(channelId);
+}
+
+export async function setFeaturedProduct(channelId: ID, productId: ID | null): Promise<void> {
+  const f = fb(); if (!f) return;
+  try { await updateDoc(doc(f.db, "channels", channelId), { "live.featuredProductId": productId }); } catch { /* */ }
+}
+
+export function subscribeLive(channelId: ID, cb: (live: LiveState | null) => void): () => void {
+  const f = fb(); if (!f) { cb(null); return () => {}; }
+  return onSnapshot(doc(f.db, "channels", channelId), (snap) => {
+    const live = channelFromDoc(channelId, snap.data() ?? {}, "").live;
+    cb(live ?? null);
+  }, () => cb(null));
+}
+
+// Presencia en la audiencia: documentos con latido de 10 s
+export function joinLiveAudience(channelId: ID, myUid: ID): { beat: () => Promise<void>; leave: () => Promise<void> } {
+  const f = fb(); if (!f) return { beat: async () => {}, leave: async () => {} };
+  const ref = doc(f.db, "channels", channelId, "audience", myUid);
+  const beat = async () => { try { await setDoc(ref, { at: serverTimestamp() }, { merge: true }); } catch { /* */ } };
+  const leave = async () => { try { await deleteDoc(ref); } catch { /* */ } };
+  void beat();
+  return { beat, leave };
+}
+
+// ---------- Señalización WebRTC del directo (Firestore) ----------
+// Esquema por espectador: channels/{id}/viewers/{viewerUid}
+// { uid, joinedAt, offer?, answer?, hostIce[], viewerIce[] }
+
+export interface HostSignaling {
+  getStream: () => MediaStream | null;
+  getPC: (uid: string) => RTCPeerConnection | undefined;
+  setPC: (uid: string, pc: RTCPeerConnection) => void;
+  delPC: (uid: string) => void;
+  onCount: () => void;
+  maxViewers: number;
+}
+
+// El anfitrión observa la colección de espectadores y atiende cada uno
+export function watchLiveViewers(channelId: ID, sig: HostSignaling): () => void {
+  const f = fb(); if (!f) return () => {};
+  const db = f.db;
+  const col = collection(db, "channels", channelId, "viewers");
+  const processedIce = new Map<string, number>();
+  const answered = new Set<string>();
+
+  async function serveViewer(viewerUid: string) {
+    const vdoc = doc(db, "channels", channelId, "viewers", viewerUid);
+    const stream = sig.getStream();
+    if (!stream) return;
+    const pc = new RTCPeerConnection({ iceServers: RTC_ICE_SERVERS });
+    stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+    const offer = await pc.createOffer({ offerToReceiveAudio: false, offerToReceiveVideo: false });
+    await pc.setLocalDescription(offer);
+    sig.setPC(viewerUid, pc);
+    pc.onicecandidate = (e) => {
+      if (e.candidate) void updateDoc(vdoc, { hostIce: arrayUnion(e.candidate.toJSON()) }).catch(() => {});
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === "failed" || pc.connectionState === "closed") sig.delPC(viewerUid);
+      sig.onCount();
+    };
+    // Ofrece el video al espectador
+    await setDoc(vdoc, {
+      uid: viewerUid,
+      offer: { type: offer.type, sdp: offer.sdp },
+      answer: null,
+      hostIce: [],
+      viewerIce: [],
+      joinedAt: Date.now(),
+    }, { merge: true });
+  }
+
+  const unsub = onSnapshot(col, (snap) => {
+    const docs = snap.docs.map((d) => ({ id: d.id, data: d.data() as any }));
+    const waiting = docs.filter((d) => !d.data.offer && !answered.has(d.id));
+    for (const w of waiting.slice(0, sig.maxViewers)) {
+      answered.add(w.id);
+      void serveViewer(w.id);
+    }
+    for (const d of docs) {
+      const pc = sig.getPC(d.id);
+      if (!pc) continue;
+      // Respuesta del espectador
+      if (d.data.answer && pc.remoteDescription?.type !== "answer") {
+        void pc.setRemoteDescription(new RTCSessionDescription(d.data.answer)).catch(() => {});
+      }
+      // Candidatos ICE del espectador
+      const ices: any[] = d.data.viewerIce ?? [];
+      const done = processedIce.get(d.id) ?? 0;
+      for (let i = done; i < ices.length; i++) {
+        void pc.addIceCandidate(new RTCIceCandidate(ices[i])).catch(() => {});
+      }
+      if (ices.length > done) processedIce.set(d.id, ices.length);
+    }
+    sig.onCount();
+  }, () => { /* */ });
+  return unsub;
+}
+
+// El espectador prepara su documento de señalización (sin oferta previa)
+export async function prepareViewerDoc(channelId: ID, myUid: ID, hostUid: ID): Promise<void> {
+  const f = fb(); if (!f) return;
+  await setDoc(doc(f.db, "channels", channelId, "viewers", myUid), {
+    uid: myUid,
+    hostUid,
+    offer: null,
+    answer: null,
+    hostIce: [],
+    viewerIce: [],
+    joinedAt: Date.now(),
+  });
+}
+
+// Crea la conexión del espectador (sin pistas: solo recibe)
+export function newViewerPC(opts: { iceServers: RTCIceServer[]; onTrack: (stream: MediaStream) => void; onState: (s: string) => void }): RTCPeerConnection {
+  const pc = new RTCPeerConnection({ iceServers: opts.iceServers });
+  const remote = new MediaStream();
+  pc.ontrack = (e) => {
+    e.streams[0]?.getTracks().forEach((t) => remote.addTrack(t));
+    opts.onTrack(remote);
+  };
+  pc.onconnectionstatechange = () => opts.onState(pc.connectionState);
+  return pc;
+}
+
+// El espectador observa su documento: oferta entrante + ICE del anfitrión
+export function watchViewerDoc(channelId: ID, myUid: ID, pc: RTCPeerConnection): () => void {
+  const f = fb(); if (!f) return () => {};
+  const vdoc = doc(f.db, "channels", channelId, "viewers", myUid);
+  let handledAnswer = false;
+  let iceDone = 0;
+
+  const unsub = onSnapshot(vdoc, async (snap) => {
+    const d = snap.data() as any;
+    if (!d) return;
+    if (d.offer && !handledAnswer) {
+      handledAnswer = true;
+      try {
+        await pc.setRemoteDescription(new RTCSessionDescription(d.offer));
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        pc.onicecandidate = (e) => {
+          if (e.candidate) void updateDoc(vdoc, { viewerIce: arrayUnion(e.candidate.toJSON()) }).catch(() => {});
+        };
+        await updateDoc(vdoc, { answer: { type: answer.type, sdp: answer.sdp } });
+      } catch { /* reconecta si falla */ }
+    }
+    const ices: any[] = d.hostIce ?? [];
+    for (; iceDone < ices.length; iceDone++) {
+      if (pc.remoteDescription) void pc.addIceCandidate(new RTCIceCandidate(ices[iceDone])).catch(() => {});
+    }
+  }, () => { /* */ });
+  return unsub;
+}
+
+// Limpia la sala de señalización al terminar el directo
+export async function clearLiveViewers(channelId: ID): Promise<void> {
+  const f = fb(); if (!f) return;
+  try {
+    const snap = await getDocs(collection(f.db, "channels", channelId, "viewers"));
+    const batch = writeBatch(f.db);
+    snap.docs.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+  } catch { /* */ }
+}
+
+// Incrementa/decrementa el contador visible del directo
+export async function bumpViewers(channelId: ID, delta: number): Promise<void> {
+  const f = fb(); if (!f) return;
+  try { await updateDoc(doc(f.db, "channels", channelId), { "live.viewers": increment(delta) }); } catch { /* */ }
+}
+
+// ============ Pedidos (Hey U! Shop) ============
+// Datos públicos de un canal (para saber quién es el vendedor)
+export async function getChannelDoc(channelId: ID): Promise<{ name?: string; ownerId?: string; ownerName?: string } | null> {
+  const f = fb(); if (!f) return null;
+  const snap = await getDoc(doc(f.db, "channels", channelId));
+  if (!snap.exists()) return null;
+  const d = snap.data() as any;
+  return { name: d.name, ownerId: d.ownerId, ownerName: d.ownerName };
+}
+
+// Abre (sin crear aún) el chat DM con la cuenta oficial Hey U!
+export function dmIdForPlatform(buyerUid: ID): string {
+  return dmIdFor(buyerUid, PLATFORM_UID);
+}
+
+export async function createOrderCloud(order: Omit<Order, "id">, paymentText: string, orderIdFromRef?: string): Promise<{ id: string }> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  const ref = await addDoc(collection(f.db, "orders"), { ...order, createdAt: serverTimestamp() });
+  const id = orderIdFromRef ?? ref.id;
+  // Mensaje de pedido en el chat oficial "Hey U! Oficial" del comprador.
+  // Lo crea el propio comprador (las reglas lo permiten) y la UI muestra
+  // la tarjeta oficial con los datos vivos del documento `orders`.
+  const dm = dmIdFor(order.buyerUid, PLATFORM_UID);
+  await addDoc(collection(f.db, "chats", dm, "messages"), {
+    from: order.buyerUid,
+    kind: "order",
+    text: paymentText,
+    order: {
+      orderId: id, productTitle: order.productTitle, productImage: order.productImage,
+      total: order.total, commissionPct: order.commissionPct, status: order.status,
+    },
+    at: serverTimestamp(),
+  });
+  await setDoc(doc(f.db, "chats", dm), {
+    type: "dm", members: [order.buyerUid, PLATFORM_UID], lastFrom: order.buyerUid,
+    lastText: `Pedido #${id.slice(0, 8).toUpperCase()} · ${order.productTitle}`.slice(0, 90),
+    lastAt: serverTimestamp(),
+  }, { merge: true });
+  return { id: ref.id };
+}
+
+// Cuenta oficial de Hey U! (mensajes de pago/pedidos). Se crea como
+// usuario del sistema desde la consola; si no existe el perfil, los
+// mensajes se muestran con nombre "Hey U! Oficial" en la UI.
+export const PLATFORM_UID = "heyu-oficial";
+
+export function subscribeOrdersForSeller(sellerUid: ID, cb: (orders: Order[]) => void): () => void {
+  const f = fb(); if (!f) { cb([]); return () => {}; }
+  const q = query(collection(f.db, "orders"), where("sellerUid", "==", sellerUid), orderBy("createdAt", "desc"), limit(50));
+  return onSnapshot(q, (snap) => cb(snap.docs.map((d) => orderFromDoc(d.id, d.data()))), () => cb([]));
+}
+
+export function subscribeOrdersForBuyer(buyerUid: ID, cb: (orders: Order[]) => void): () => void {
+  const f = fb(); if (!f) { cb([]); return () => {}; }
+  const q = query(collection(f.db, "orders"), where("buyerUid", "==", buyerUid), orderBy("createdAt", "desc"), limit(50));
+  return onSnapshot(q, (snap) => cb(snap.docs.map((d) => orderFromDoc(d.id, d.data()))), () => cb([]));
+}
+
+// Estado vivo de un pedido (para la tarjeta oficial en el chat)
+export function subscribeOrderDoc(orderId: ID, cb: (order: Order | null) => void): () => void {
+  const f = fb(); if (!f) { cb(null); return () => {}; }
+  return onSnapshot(doc(f.db, "orders", orderId), (snap) => {
+    cb(snap.exists() ? orderFromDoc(snap.id, snap.data()) : null);
+  }, () => cb(null));
+}
+
+function orderFromDoc(id: string, d: any): Order {
+  return {
+    id, channelId: d.channelId, channelName: d.channelName, productId: d.productId,
+    productTitle: d.productTitle, productImage: d.productImage, qty: d.qty ?? 1,
+    unitPrice: d.unitPrice ?? 0, total: d.total ?? 0,
+    commissionPct: d.commissionPct ?? 0, commissionAmount: d.commissionAmount ?? 0,
+    sellerPayout: d.sellerPayout ?? 0, sellerUid: d.sellerUid, sellerName: d.sellerName,
+    sellerLevel: d.sellerLevel, buyerUid: d.buyerUid, status: d.status ?? "pendiente_pago",
+    createdAt: tsMillis(d.createdAt), paidAt: tsMillis(d.paidAt) || undefined,
+    deliveredAt: tsMillis(d.deliveredAt) || undefined, settledAt: tsMillis(d.settledAt) || undefined,
+    paymentRef: d.paymentRef, paymentMethod: d.paymentMethod,
+  };
+}
+
+export async function updateOrderStatus(orderId: ID, status: OrderStatus, extra?: { paymentRef?: string; paymentMethod?: string }): Promise<void> {
+  const f = fb(); if (!f) return;
+  const patch: any = { status };
+  if (status === "pagado") patch.paidAt = serverTimestamp();
+  if (status === "entregado") patch.deliveredAt = serverTimestamp();
+  if (status === "liquidado") patch.settledAt = serverTimestamp();
+  if (extra?.paymentRef) patch.paymentRef = extra.paymentRef;
+  if (extra?.paymentMethod) patch.paymentMethod = extra.paymentMethod;
+  try { await updateDoc(doc(f.db, "orders", orderId), patch); } catch { /* */ }
+}
+
+// Al liquidar una venta se incrementa el contador del vendedor (sube de nivel)
+export async function settleOrder(orderId: ID, sellerUid: ID): Promise<void> {
+  const f = fb(); if (!f) return;
+  try {
+    await updateDoc(doc(f.db, "orders", orderId), { status: "liquidado", settledAt: serverTimestamp() });
+    await setDoc(doc(f.db, "users", sellerUid), { salesCount: increment(1), updatedAt: serverTimestamp() }, { merge: true });
+  } catch { /* */ }
+}
+
+export async function getSalesCount(uid: ID): Promise<number> {
+  const f = fb(); if (!f) return 0;
+  try {
+    const snap = await getDoc(doc(f.db, "users", uid));
+    return (snap.data() as any)?.salesCount ?? 0;
+  } catch { return 0; }
+}
+
+// ============ Consentimientos legales (prueba de aceptación) ============
+export async function saveConsents(uid: ID, consents: Record<string, any>): Promise<void> {
+  const f = fb(); if (!f) return;
+  try {
+    await setDoc(doc(f.db, "consents", uid), {
+      uid, ...consents, updatedAt: serverTimestamp(),
+      userAgent: typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 220) : "",
+    }, { merge: true });
+  } catch { /* */ }
 }

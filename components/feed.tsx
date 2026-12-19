@@ -1,4 +1,5 @@
-// Módulo Feed: publicaciones reales en la nube, comentarios e invitación de amigos
+// Módulo Feed: publicaciones reales en la nube (fotos y videos en Storage),
+// comentarios, previsualización de enlaces con imagen e invitación de amigos
 "use client";
 import React, { useState } from "react";
 import { useStore } from "./store";
@@ -7,6 +8,9 @@ import { Avatar, EmptyState, PrimaryButton } from "./ui";
 import { Icon } from "./icons";
 import { timeAgo } from "./data";
 import { InviteModal } from "./invite";
+import { uploadMediaFile } from "./storage";
+import { MImg, MVideo } from "./media-view";
+import { RichTextWithPreview } from "./link-preview";
 
 export function FeedTab() {
   const { s, toast } = useStore();
@@ -109,12 +113,12 @@ function PostCard({ post }: { post: Post }) {
           </button>
         )}
       </div>
-      <p className="text-[14.5px] leading-snug mt-2.5 whitespace-pre-wrap">{post.text}</p>
+      <div className="mt-2.5"><RichTextWithPreview text={post.text} /></div>
       {post.media && (
         <div className="rounded-2xl overflow-hidden mt-2.5 -mx-1 bg-surface2">
           {post.mediaKind === "video"
-            ? <video src={post.media} controls className="w-full max-h-[420px] object-cover" />
-            : <img src={post.media} alt="Publicación" className="w-full max-h-[420px] object-cover" />}
+            ? <MVideo src={post.media} controls className="w-full max-h-[420px] object-cover" />
+            : <MImg src={post.media} alt="Publicación" className="w-full max-h-[420px] object-cover" />}
         </div>
       )}
       <div className="flex items-center justify-between mt-1 text-xs text-dim px-1">
@@ -178,9 +182,10 @@ function PostCard({ post }: { post: Post }) {
 
 // ============ Compositor de publicación ============
 function PostComposer({ onClose }: { onClose: () => void }) {
-  const { s, publishPost, openCamera, toast } = useStore();
+  const { s, authUid, publishPost, openCamera, toast } = useStore();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [pct, setPct] = useState<number | null>(null);
   const [media, setMedia] = useState<{ src: string; kind: "image" | "video" } | null>(null);
   const fileRef = React.useRef<HTMLInputElement | null>(null);
 
@@ -197,15 +202,22 @@ function PostComposer({ onClose }: { onClose: () => void }) {
     setBusy(false);
   };
 
+  const pickFile = async (file: File) => {
+    if (!authUid) return;
+    setPct(0);
+    try {
+      // Sube el archivo real (foto o video) a Firebase Storage
+      const res = await uploadMediaFile(authUid, file, setPct);
+      setMedia({ src: res.url, kind: res.kind === "video" ? "video" : "image" });
+    } catch (e: any) {
+      toast(e?.message ?? "No se pudo subir el archivo");
+    }
+    setPct(null);
+  };
+
   return (
     <div className="fixed inset-0 z-[60] bg-[var(--bg)] flex flex-col">
-      <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={(e) => {
-        const f = e.target.files?.[0]; if (!f) return;
-        const reader = new FileReader();
-        reader.onload = () => setMedia({ src: String(reader.result), kind: "image" });
-        reader.readAsDataURL(f);
-        e.target.value = "";
-      }} />
+      <input ref={fileRef} type="file" accept="image/*,video/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void pickFile(f); }} />
       <div className="flex items-center justify-between px-4 pt-[max(env(safe-area-inset-top),12px)] pb-3 border-b border-line">
         <button onClick={onClose} className="p-2 rounded-full hover:bg-white/10" aria-label="Cerrar"><Icon name="x" size={20} /></button>
         <p className="font-bold">Crear publicación</p>
@@ -228,7 +240,7 @@ function PostComposer({ onClose }: { onClose: () => void }) {
         />
         {media && (
           <div className="relative rounded-2xl overflow-hidden bg-surface2">
-            {media.kind === "video" ? <video src={media.src} controls className="w-full max-h-72" /> : <img src={media.src} alt="Adjunto" className="w-full max-h-72 object-cover" />}
+            {media.kind === "video" ? <MVideo src={media.src} controls className="w-full max-h-72" /> : <MImg src={media.src} alt="Adjunto" className="w-full max-h-72 object-cover" />}
             <button onClick={() => setMedia(null)} className="absolute top-2 right-2 w-8 h-8 rounded-full bg-black/60 grid place-items-center text-white" aria-label="Quitar adjunto">
               <Icon name="x" size={16} />
             </button>
@@ -238,13 +250,23 @@ function PostComposer({ onClose }: { onClose: () => void }) {
       <div className="border-t border-line p-4 flex gap-2">
         <button onClick={() => fileRef.current?.click()}
           className="flex-1 flex items-center justify-center gap-2 bg-surface2 border border-line rounded-2xl py-3 text-sm font-semibold active:scale-95 transition">
-          <Icon name="image" size={18} /> Foto
+          <Icon name="image" size={18} /> Foto / Video
         </button>
-        <button onClick={() => openCamera({ mode: "photo", allowSwitch: true, onCapture: (r) => { if (r.kind === "image") setMedia({ src: r.src, kind: "image" }); } })}
+        <button onClick={() => openCamera({ mode: "photo", allowSwitch: true, onCapture: (r) => { setMedia({ src: r.src, kind: r.kind === "video" ? "video" : "image" }); } })}
           className="flex-1 flex items-center justify-center gap-2 bg-surface2 border border-line rounded-2xl py-3 text-sm font-semibold active:scale-95 transition">
           <Icon name="camera" size={18} /> Cámara
         </button>
       </div>
+      {pct !== null && (
+        <div className="px-4 pb-4">
+          <div className="flex items-center gap-2">
+            <div className="flex-1 h-1.5 rounded-full bg-white/10 overflow-hidden">
+              <div className="h-full grad rounded-full transition-all" style={{ width: `${pct}%` }} />
+            </div>
+            <span className="text-[11px] text-dim">Subiendo {pct}%</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

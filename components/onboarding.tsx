@@ -36,7 +36,7 @@ function authErrorText(e: any): string {
 }
 
 export function Onboarding() {
-  const { register, loginExisting, toast } = useStore();
+  const { register, loginExisting, addImportedContacts, checkContactsOnHeyU, toast } = useStore();
   const [step, setStep] = useState<Step>("welcome");
   const [mode, setMode] = useState<Mode>("email");
   const [email, setEmail] = useState("");
@@ -46,6 +46,7 @@ export function Onboarding() {
   const [ageOk, setAgeOk] = useState(false);
   const [termsOk, setTermsOk] = useState(false);
   const [privOk, setPrivOk] = useState(false);
+  const [mkOk, setMkOk] = useState(false);
   const [code, setCode] = useState(["", "", "", "", "", ""]);
   const [secsLeft, setSecsLeft] = useState(60);
   const [name, setName] = useState("");
@@ -55,6 +56,7 @@ export function Onboarding() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [conf, setConf] = useState<ConfirmationResult | null>(null);
+  const galleryRef = useRef<HTMLInputElement | null>(null);
   const codeRefs = useRef<(HTMLInputElement | null)[]>([]);
 
   const digits = phone.replace(/\D/g, "");
@@ -78,13 +80,37 @@ export function Onboarding() {
     } catch { setPerms((p) => ({ ...p, notifications: true })); }
   };
 
-  const syncContacts = () => {
-    setSyncing(true);
-    window.setTimeout(() => {
-      setPerms((p) => ({ ...p, contacts: true }));
-      setSyncing(false);
-      toast("Permiso de contactos concedido");
-    }, 800);
+  // CONTACTOS REALES: Contact Picker API (Chrome/Android). En iOS se usa
+  // la agenda como respaldo manual desde Ajustes. Solo se leen nombre y
+  // teléfono del contacto; nada se sube en claro (solo hash para el match).
+  const syncContacts = async () => {
+    const nav = navigator as any;
+    if (nav.contacts && typeof nav.contacts.select === "function") {
+      try {
+        setSyncing(true);
+        const picked = await nav.contacts.select(["name", "tel"], { multiple: true });
+        const list: { name: string; phone: string }[] = [];
+        for (const c of picked ?? []) {
+          const nm = Array.isArray(c.name) ? c.name[0] : c.name;
+          const tel = Array.isArray(c.tel) ? c.tel[0] : c.tel;
+          if (nm && tel) list.push({ name: nm, phone: tel });
+        }
+        setPerms((p) => ({ ...p, contacts: true }));
+        setSyncing(false);
+        if (list.length > 0) {
+          addImportedContacts(list);
+          const found = await checkContactsOnHeyU(list).catch(() => 0);
+          toast(found > 0 ? `Contacts sincronizados: ${found} ya usan Hey U!` : `${list.length} contactos sincronizados`);
+        } else toast("Permiso de contactos concedido");
+      } catch {
+        setSyncing(false);
+        toast("No se pudo abrir tu agenda; puedes agregar contactos después");
+      }
+    } else {
+      // Navegador sin Contact Picker (iOS Safari): la app sigue sin él.
+      setSyncing(true);
+      window.setTimeout(() => { setPerms((p) => ({ ...p, contacts: true })); setSyncing(false); toast("Podrás importar contactos al abrir la app"); }, 500);
+    }
   };
 
   const requestCamera = async () => {
@@ -111,13 +137,13 @@ export function Onboarding() {
     }
   };
 
-  const requestPhotos = () => {
-    setSyncing(true);
-    window.setTimeout(() => {
-      setPerms((p) => ({ ...p, photos: true }));
-      setSyncing(false);
-      toast("Galería lista para guardar fotos y videos");
-    }, 600);
+  // GALERÍA REAL: abrir el selector de archivos del sistema. En iOS/Android
+  // esto dispara el permiso de fotos del sistema operativo.
+  const requestPhotos = () => { galleryRef.current?.click(); };
+
+  const onGalleryPick = () => {
+    setPerms((p) => ({ ...p, photos: true }));
+    toast("Galería lista para enviar y guardar fotos");
   };
 
   const askLocation = () => {
@@ -206,6 +232,7 @@ export function Onboarding() {
         permissions: perms,
         email: mode === "email" ? email.trim().toLowerCase() : undefined,
         phone: mode === "phone" ? "+52 " + fmtPhone(phone) : undefined,
+        marketingOptIn: mkOk,
       });
     } catch (e) { setErr(authErrorText(e)); }
     setBusy(false);
@@ -359,8 +386,17 @@ export function Onboarding() {
                   Acepto la <button className="underline font-semibold" style={{ color: "var(--accent)" }} onClick={(e) => { e.stopPropagation(); openLegal("privacidad"); }}>Política de Privacidad y Datos</button>
                 </span>
               </div>
+              <div className="border-t border-line" />
+              <div role="button" tabIndex={0} className="flex items-start gap-3 cursor-pointer select-none" onClick={() => setMkOk(!mkOk)}>
+                <span className={`w-6 h-6 rounded-lg border-2 grid place-items-center shrink-0 mt-0.5 ${mkOk ? "border-transparent" : "border-white/30"}`} style={mkOk ? { background: "var(--accent)" } : undefined}>
+                  {mkOk && <Icon name="check" size={14} stroke={3} />}
+                </span>
+                <span className="text-sm leading-snug">
+                  Quiero recibir <b>ofertas y promociones</b> de Hey U! <span className="text-dim">(opcional)</span>
+                </span>
+              </div>
             </div>
-            <p className="text-[11px] text-dim mt-3 max-w-[280px]">La ubicación se pedirá solo una vez para mostrarte gente cerca; después puedes desactivarla.</p>
+            <p className="text-[11px] text-dim mt-3 max-w-[280px]">Tu aceptación queda registrada con fecha y versión del documento. Puedes revocar el consentimiento de marketing en Ajustes.</p>
             {err && <p className="mt-3 text-[12px] text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2 max-w-[280px]">{err}</p>}
             <PrimaryButton className="mt-5 w-72" disabled={!legalOk || busy}
               onClick={() => {
@@ -426,6 +462,9 @@ export function Onboarding() {
             <button onClick={() => setStep("profile")} className="mt-3 text-sm text-dim underline underline-offset-4">Omitir por ahora</button>
           </div>
         )}
+
+        {/* Input real de galería (dispara el permiso del sistema en móvil) */}
+        <input ref={galleryRef} type="file" accept="image/*" className="hidden" onChange={onGalleryPick} />
 
         {step === "profile" && (
           <div className="fadeup w-full flex flex-col items-center">

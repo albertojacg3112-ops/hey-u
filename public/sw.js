@@ -1,5 +1,5 @@
 // Service Worker de Hey U!: cache para uso offline e instalación estable
-const CACHE = "heyu-v9";
+const CACHE = "heyu-v8";
 const CORE = ["/", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/logo-full.png", "/icons/bubble-azul.png"];
 
 self.addEventListener("install", (e) => {

@@ -1,22 +1,24 @@
 // Centro de Ajustes de Hey U!: cuenta, privacidad, listas, apariencia, eventos,
 // notificaciones, almacenamiento, dispositivos, parental, permisos, marketplace y legal.
 "use client";
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { MImg } from "./media-view";
 import { useStore } from "./store";
-import { Avatar, IconButton, Modal, Toggle, useEscape } from "./ui";
+import { Avatar, EmptyState, IconButton, Modal, Toggle, useEscape } from "./ui";
 import { Icon, HeyULogo } from "./icons";
 import { ACCENTS, TONES } from "./data";
 import { APP_ICONS, BUBBLES, THEMES, TEXT_COLORS, WALLPAPERS, iconFileFor, playTone } from "./theme";
 import { openLegal } from "./legal";
 import { InviteModal } from "./invite";
 import { GuideScreen } from "./guide";
-import { phoneReady } from "./cloud";
-import type { Contact } from "./types";
+import { phoneReady, subscribeOrdersForSeller, subscribeOrdersForBuyer } from "./cloud";
+import { sellerLevelFor, SELLER_LEVELS, ORDER_STATUS_TEXT, money } from "./commerce";
+import type { Contact, Order } from "./types";
 
 type Screen =
   | "hub" | "cuenta" | "privacidad" | "listas" | "apariencia" | "eventos"
   | "notif" | "storage" | "parental" | "permisos"
-  | "ayuda" | "numero" | "destacados" | "bloqueados" | "info-cuenta";
+  | "ayuda" | "numero" | "destacados" | "bloqueados" | "info-cuenta" | "ventas" | "pedidos";
 
 export function SettingsScreen() {
   const { settingsOpen, setSettingsOpen } = useStore();
@@ -36,6 +38,8 @@ export function SettingsScreen() {
             <SubHeader title={TITLE[screen]} onBack={back} />
             <div className="flex-1 overflow-y-auto px-4 pb-24">
               {screen === "cuenta" && <Cuenta onOpen={setScreen} />}
+              {screen === "ventas" && <Ventas onOpen={setScreen} />}
+              {screen === "pedidos" && <MisPedidos />}
               {screen === "numero" && <CambiarNumero />}
               {screen === "info-cuenta" && <InfoCuenta />}
               {screen === "privacidad" && <Privacidad onOpen={setScreen} />}
@@ -64,6 +68,7 @@ const TITLE: Record<Exclude<Screen, "hub">, string> = {
   storage: "Almacenamiento y datos",
   parental: "Controles parentales", permisos: "Permisos",
   ayuda: "Ayuda y soporte", destacados: "Mensajes destacados",
+  ventas: "Ventas y comisiones", pedidos: "Mis pedidos",
 };
 
 function SubHeader({ title, onBack }: { title: string; onBack: () => void }) {
@@ -195,6 +200,8 @@ function Hub({ onOpen, onClose }: { onOpen: (s: Screen) => void; onClose: () => 
         </SGroup>
 
         <SGroup label="App">
+          <SRow icon="store" title="Ventas y comisiones" desc="Tu nivel de vendedor, comisión y liquidaciones" onClick={() => onOpen("ventas")} />
+          <SRow icon="bag" title="Mis pedidos" desc="Compras hechas en Hey U! Shop" onClick={() => onOpen("pedidos")} />
           <SRow icon="calendar" title="Eventos" desc="Visualizar y administrar" badge={upcoming > 0 ? String(upcoming) : undefined} onClick={() => onOpen("eventos")} />
           <SRow icon="star" title="Destacados" desc="Mensajes guardados" badge={unreadStars > 0 ? String(unreadStars) : undefined} onClick={() => onOpen("destacados")} />
           <SRow icon="database" title="Almacenamiento y datos" desc="Descargas automáticas y caché" onClick={() => onOpen("storage")} />
@@ -206,7 +213,10 @@ function Hub({ onOpen, onClose }: { onOpen: (s: Screen) => void; onClose: () => 
           <SRow icon="help" title="Guía de la app" desc="Cómo armar tu feed, invitar amigos y usar todo" onClick={() => setGuideOpen(true)} />
           <SRow icon="file" title="Términos y condiciones" onClick={() => openLegal("terminos")} />
           <SRow icon="shield" title="Política de privacidad y datos" onClick={() => openLegal("privacidad")} />
+          <SRow icon="store" title="Ventas, pagos y comisiones" onClick={() => openLegal("ventas")} />
           <SRow icon="info" title="Permisos del dispositivo" onClick={() => openLegal("permisos")} />
+          <SRow icon="database" title="Política de cookies" onClick={() => openLegal("cookies")} />
+          <SRow icon="users" title="Reglas de la comunidad" onClick={() => openLegal("comunidad")} />
           <SRow icon="help" title="Ayuda y soporte" onClick={() => onOpen("ayuda")} />
         </SGroup>
 
@@ -228,7 +238,7 @@ function Hub({ onOpen, onClose }: { onOpen: (s: Screen) => void; onClose: () => 
 
 // ============ Cuenta y seguridad ============
 function Cuenta({ onOpen }: { onOpen: (s: Screen) => void }) {
-  const { s, deleteAccount, setSettingsOpen } = useStore();
+  const { s, deleteAccount, setSettingsOpen, setMarketingOptIn } = useStore();
   const [delOpen, setDelOpen] = useState(false);
   return (
     <>
@@ -242,6 +252,17 @@ function Cuenta({ onOpen }: { onOpen: (s: Screen) => void }) {
           <SRow icon="phone" title="Cambiar número" desc={`Actual: ${s.phone || "—"}`} onClick={() => onOpen("numero")} />
         </SGroup>
       )}
+      <SGroup label="Consentimientos">
+        <div className="flex items-center gap-3 p-3.5">
+          <span className="w-9 h-9 rounded-xl bg-white/5 grid place-items-center text-dim shrink-0"><Icon name="zap" size={18} /></span>
+          <div className="flex-1 min-w-0">
+            <p className="text-sm font-semibold">Ofertas y promociones</p>
+            <p className="text-[11px] text-dim">Novedades y campañas de Hey U! (opcional)</p>
+          </div>
+          <Toggle on={s.marketingOptIn} onChange={(v) => setMarketingOptIn(v)} />
+        </div>
+        <SRow icon="file" title="Ver consentimientos registrados" desc="Términos, privacidad y permisos aceptados" onClick={() => openLegal("permisos")} />
+      </SGroup>
       <SGroup label="Sesión">
         <SRow icon="trash" title="Eliminar mi cuenta" desc="Borra tu perfil, tus chats y tus publicaciones" danger onClick={() => setDelOpen(true)} />
       </SGroup>
@@ -826,5 +847,126 @@ function Faq({ q, a }: { q: string; a: string }) {
       </button>
       {open && <p className="text-[13px] text-dim px-4 pb-3.5 leading-relaxed">{a}</p>}
     </div>
+  );
+}
+
+// ============ Ventas y comisiones (vendedor) ============
+function Ventas({ onOpen }: { onOpen: (s: Screen) => void }) {
+  const { s, authUid } = useStore();
+  const [orders, setOrders] = React.useState<Order[]>([]);
+  useEffect(() => {
+    if (!authUid) return;
+    return subscribeOrdersForSeller(authUid, setOrders);
+  }, [authUid]);
+
+  const level = sellerLevelFor(s.salesCount);
+  const liquidadas = orders.filter((o) => o.status === "liquidado");
+  const porPagar = orders.filter((o) => o.status === "pagado" || o.status === "enviado" || o.status === "entregado");
+  const saldo = porPagar.reduce((acc, o) => acc + o.sellerPayout, 0);
+  const totalVentas = liquidadas.reduce((acc, o) => acc + o.sellerPayout, 0);
+  const pctToNext = level.nextLevelSales ? Math.min(100, Math.round((level.salesCount / level.nextLevelSales) * 100)) : 100;
+
+  return (
+    <>
+      <div className="rounded-3xl border border-line bg-surface p-4 mt-4">
+        <div className="flex items-center gap-3">
+          <span className="w-12 h-12 rounded-2xl grid place-items-center text-white font-bold" style={{ background: (SELLER_LEVELS.find((l) => l.level === level.level)?.color) ?? "#4b5563" }}>
+            {level.level}
+          </span>
+          <div className="flex-1">
+            <p className="font-bold">Nivel {level.level} · {level.name}</p>
+            <p className="text-[12px] text-dim">Comisión de la plataforma: <b style={{ color: "#60a5fa" }}>{level.commissionPct}%</b> por venta</p>
+          </div>
+        </div>
+        {level.nextLevelSales && (
+          <div className="mt-3">
+            <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+              <div className="h-full grad rounded-full" style={{ width: `${pctToNext}%` }} />
+            </div>
+            <p className="text-[11px] text-dim mt-1.5">{level.nextLevelSales - level.salesCount} ventas más para el siguiente nivel y menor comisión</p>
+          </div>
+        )}
+        <div className="grid grid-cols-3 gap-2 mt-4">
+          <div className="rounded-2xl bg-surface2 border border-line p-3 text-center">
+            <p className="text-lg font-bold">{s.salesCount}</p>
+            <p className="text-[10px] text-dim">ventas liquidadas</p>
+          </div>
+          <div className="rounded-2xl bg-surface2 border border-line p-3 text-center">
+            <p className="text-lg font-bold" style={{ color: "#60a5fa" }}>{money(saldo)}</p>
+            <p className="text-[10px] text-dim">por liquidar</p>
+          </div>
+          <div className="rounded-2xl bg-surface2 border border-line p-3 text-center">
+            <p className="text-lg font-bold">{money(totalVentas)}</p>
+            <p className="text-[10px] text-dim">histórico pagado</p>
+          </div>
+        </div>
+      </div>
+
+      <SGroup label="Cómo funciona">
+        <p className="text-[12px] text-dim px-4 pb-2 leading-relaxed">
+          Cuando vendes en tus directos o catálogo, el comprador paga a la cuenta oficial de Hey U! (recibe los datos por mensaje). La plataforma retiene el dinero, y al confirmarse la entrega te liquida el total menos tu comisión de nivel. Cada venta liquidada sube tu nivel y baja tu comisión: 40% → 30% → 20% → 12% → 5%.
+        </p>
+        <SRow icon="file" title="Política de ventas, pagos y comisiones" onClick={() => openLegal("ventas")} />
+      </SGroup>
+
+      <SGroup label={`Pedidos de tus productos (${orders.length})`}>
+        {orders.length === 0 && <p className="text-[12px] text-dim px-4 pb-2">Aún no tienes pedidos. Activa tu catálogo en un canal y promociona productos en tus directos.</p>}
+        {orders.slice(0, 10).map((o) => (
+          <div key={o.id} className="mx-3 mb-2 rounded-2xl border border-line bg-surface2 p-3">
+            <div className="flex items-center gap-2">
+              <div className="flex-1 min-w-0">
+                <p className="text-[13px] font-semibold truncate">{o.productTitle}{o.qty > 1 ? ` ×${o.qty}` : ""}</p>
+                <p className="text-[11px] text-dim">#{o.id.slice(0, 8).toUpperCase()} · {new Date(o.createdAt).toLocaleDateString("es-MX")}</p>
+              </div>
+              <div className="text-right">
+                <p className="text-[13px] font-bold" style={{ color: "#60a5fa" }}>{money(o.sellerPayout)}</p>
+                <p className="text-[10px] text-dim">de {money(o.total)} · com. {o.commissionPct}%</p>
+              </div>
+            </div>
+            <span className="inline-block mt-2 text-[10px] font-bold px-2 py-1 rounded-full bg-white/10">{ORDER_STATUS_TEXT[o.status] ?? o.status}</span>
+          </div>
+        ))}
+      </SGroup>
+    </>
+  );
+}
+
+// ============ Mis pedidos (comprador) ============
+function MisPedidos() {
+  const { s, authUid } = useStore();
+  const [orders, setOrders] = React.useState<Order[]>([]);
+  useEffect(() => {
+    if (!authUid) return;
+    return subscribeOrdersForBuyer(authUid, setOrders);
+  }, [authUid]);
+
+  return (
+    <>
+      <p className="text-[12px] text-dim px-1 mt-4 mb-2">Tus compras en Hey U! Shop. Los detalles de pago de cada pedido también llegan a tu chat con <b>Hey U! Oficial</b>.</p>
+      {orders.length === 0 && (
+        <div className="rounded-3xl border border-line bg-surface p-5">
+          <EmptyState icon="bag" title="Sin pedidos todavía" desc="Compra desde el catálogo de un canal o desde el banner azul de un directo" />
+        </div>
+      )}
+      <div className="space-y-2.5">
+        {orders.map((o) => (
+          <div key={o.id} className="rounded-2xl border border-line bg-surface p-3.5">
+            <div className="flex items-center gap-3">
+              {o.productImage
+                ? <MImg src={o.productImage} alt={o.productTitle} className="w-14 h-14 rounded-xl object-cover shrink-0" />
+                : <span className="w-14 h-14 rounded-xl bg-white/10 grid place-items-center shrink-0"><Icon name="bag" size={22} className="text-dim" /></span>}
+              <div className="flex-1 min-w-0">
+                <p className="text-[14px] font-semibold truncate">{o.productTitle}{o.qty > 1 ? ` ×${o.qty}` : ""}</p>
+                <p className="text-[11px] text-dim truncate">#{o.id.slice(0, 8).toUpperCase()} · {o.channelName ?? "Canal"} · {new Date(o.createdAt).toLocaleDateString("es-MX")}</p>
+                <span className="inline-block mt-1.5 text-[10px] font-bold px-2 py-1 rounded-full" style={{ background: o.status === "entregado" || o.status === "liquidado" ? "rgba(34,197,94,.15)" : o.status === "cancelado" ? "rgba(244,63,94,.15)" : "rgba(37,99,235,.18)", color: o.status === "entregado" || o.status === "liquidado" ? "#4ade80" : o.status === "cancelado" ? "#fb7185" : "#60a5fa" }}>
+                  {ORDER_STATUS_TEXT[o.status] ?? o.status}
+                </span>
+              </div>
+              <p className="text-[15px] font-bold shrink-0" style={{ color: "#60a5fa" }}>{money(o.total)}</p>
+            </div>
+          </div>
+        ))}
+      </div>
+    </>
   );
 }
