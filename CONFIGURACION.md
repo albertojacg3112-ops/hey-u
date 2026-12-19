@@ -148,3 +148,67 @@ Antes de publicar en Google Play/App Store:
    Mis pedidos (B).
 7. Con tu cuenta admin, marca el pedido `pagado` → `enviado` (vendedor) →
    `entregado` (comprador) → `liquidado` (admin). El nivel del vendedor sube.
+
+---
+
+## 7. AGENTE AUTORREPARADOR y nuevas funciones (v4)
+
+### 7.1 Anti-caídas (no más "This page couldn't load")
+La app ahora incluye una capa autorreparadora en 4 niveles:
+
+1. **Límite de errores de render** (`components/autorepair.tsx`): si un
+   componente falla, la app se remonta sola hasta 2 veces y, si persiste,
+   muestra una pantalla amable "La página no pudo cargar" con
+   **recarga automática en 6 s** y botones Reintentar / Recargar / Volver.
+2. **`app/error.tsx` y `app/global-error.tsx`**: las pantallas de error de
+   Next.js fueron sustituidas por las autorreparadoras (con guarda
+   anti-bucle: el reintento automático solo corre una vez por sesión).
+3. **Suscripciones resilientes** (`cloud.ts`): si una consulta a Firestore
+   falla (red, índice, permisos), se **reintenta sola hasta 5 veces** con
+   espera exponencial; los errores quedan en un registro local
+   (localStorage: `heyu_errlog_v1`).
+4. **Cola de envíos**: si un mensaje no sale por falta de red NO se pierde:
+   queda en cola y se reenvía **automáticamente** al volver la conexión,
+   con el banner "Sin conexión · la app se reconectará sola".
+
+No hay que configurar nada: funciona solo.
+
+### 7.2 Borrar con press largo (en TODA la app)
+Deja presionado (o doble clic en PC, o clic derecho) sobre:
+- mensajes del chat, publicaciones del feed, comentarios, tus estados,
+- publicaciones de canales, productos del catálogo, packs de stickers.
+
+Aparece el menú con **Eliminar** (y **Editar** cuando aplica) y luego la
+confirmación obligatoria: **"¿Esta acción borra este dato?"** con los botones
+**Cancelar** / **Eliminar**. Al borrar un mensaje con foto/video/nota/archivo
+también se libera su espacio en Firestore (colección `media`).
+
+### 7.3 Editar cualquier dato enviado/subido
+- **Mensajes de texto** (chat): menú → Editar. Todos ven " · editado".
+- **Publicaciones del feed** y **comentarios**: menú → Editar.
+- **Estados de texto**: botón de lápiz en el visor (24 h).
+- **Publicaciones de canales**: press largo → Editar.
+- **Productos del catálogo**: botón de lápiz en el gestor del canal.
+- **Perfil**: como antes, desde la hoja de perfil.
+
+Reglas nuevas: el autor solo puede editar los campos `text` + `edited`
+(las reglas lo obligan con `affectedKeys().hasOnly(["text","edited"])`).
+
+### 7.4 Stickers y emojis propios + tienda ($1.50–$2.50 MXN)
+- **Creador**: Ajustes → Personaliza tu app → **Mis stickers y emojis**
+  (también desde el chat: pestaña **Mis packs** → "Crear mis stickers").
+  Cada sticker puede ser: **emoji** (pega o elige), **imagen** de tu
+  galería, o **texto** con fondo de colores (genera PNG automático).
+- **Tienda**: en el chat, pestaña **Tienda** (o crea packs gratis).
+  Precio libre entre **$1.50 y $2.50 MXN**, o gratis. La compra crea la
+  solicitud, manda los **datos de pago al chat de Hey U! Oficial** y el
+  creador confirma con "Pago recibido" → el pack se desbloquea al comprador.
+  Las ventas suben tu nivel de vendedor.
+
+**Colecciones nuevas en Firestore** (se crean solas):
+- `stickerPacks/{packId}` — packs: ownerId, name, items[≤30], price, published, sales
+- `stickerPurchases/{uid_packId}` — compras: uid, packId, price, status
+
+**Recuerda volver a publicar** el archivo `firestore.rules` en
+Firebase Console → Firestore → Reglas (incluye permisos para las dos
+colecciones nuevas y para la edición con "edited").

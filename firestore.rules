@@ -62,10 +62,17 @@ service cloud.firestore {
       allow delete: if false;
 
       match /messages/{msgId} {
-        allow read: if signedIn()
-          && (resource.data == null || true);
+        allow read: if signedIn();
         allow create: if signedIn() && request.resource.data.from == request.auth.uid;
-        allow update, delete: if signedIn() && resource.data.from == request.auth.uid;
+        // El autor edita SOLO el texto (marca "edited") y borra sus mensajes.
+        // CUALQUIER MIEMBRO del chat puede reaccionar, pero SOLO tocando "reaction".
+        allow update: if signedIn() && (
+          (resource.data.from == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["text", "edited"]))
+          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(["reaction"])
+              && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.members)
+        );
+        allow delete: if signedIn() && resource.data.from == request.auth.uid;
       }
     }
 
@@ -83,16 +90,22 @@ service cloud.firestore {
       match /comments/{commentId} {
         allow read: if signedIn();
         allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
-        allow update: if false;
+        // El autor puede corregir el texto de su comentario (marca "edited")
+        allow update: if signedIn()
+          && resource.data.uid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["text", "edited"]);
         allow delete: if signedIn() && resource.data.uid == request.auth.uid;
       }
     }
 
-    // Historias de 24 h: todos leen; el dueño crea/borra; "visto por" lo marca cualquiera.
+    // Historias de 24 h: todos leen; el dueño crea/edita/borra;
+    // "visto por" (seenBy) lo marca cualquier usuario firmado.
     match /stories/{storyId} {
       allow read: if signedIn();
       allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
-      allow update: if signedIn();
+      allow update: if signedIn()
+        && (resource.data.uid == request.auth.uid
+            || request.resource.data.diff(resource.data).affectedKeys().hasOnly(["seenBy"]));
       allow delete: if signedIn() && resource.data.uid == request.auth.uid;
     }
 
@@ -108,11 +121,14 @@ service cloud.firestore {
                  .hasOnly(["members", "membersCount", "live.viewers"]));
       allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
 
-      // Publicaciones del canal (texto, fotos, videos, archivos, links)
+      // Publicaciones del canal (texto, fotos, videos, archivos, links):
+      // el autor edita solo el texto y borra las suyas.
       match /messages/{msgId} {
         allow read: if signedIn();
         allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
-        allow update: if false;
+        allow update: if signedIn()
+          && resource.data.uid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["text", "edited"]);
         allow delete: if signedIn() && resource.data.uid == request.auth.uid;
       }
 
@@ -179,7 +195,7 @@ service cloud.firestore {
     match /media/{mediaId} {
       allow read: if signedIn();
       allow create: if signedIn() && request.resource.data.owner == request.auth.uid;
-      allow update: if false;
+      allow update: if signedIn() && resource.data.owner == request.auth.uid;
       allow delete: if signedIn() && resource.data.owner == request.auth.uid;
 
       match /chunks/{chunkId} {
@@ -188,6 +204,48 @@ service cloud.firestore {
           && request.resource.data.owner == request.auth.uid;
         allow delete: if signedIn() && resource.data.owner == request.auth.uid;
       }
+    }
+
+    // ============================================================
+    // STICKERS Y EMOJIS PROPIOS + TIENDA DE PACKS ($1.50–$2.50 MXN)
+    // ============================================================
+    match /stickerPacks/{packId} {
+      // Todos los usuarios firmados pueden ver la tienda (los packs
+      // no son datos sensibles: nombre, stickers y precio).
+      allow read: if signedIn();
+      // Crear/actualizar: solo el dueño; precio válido (0 o 1.50–2.50)
+      // y máximo 30 stickers por pack.
+      allow create, update: if signedIn()
+        && request.resource.data.ownerId == request.auth.uid
+        && (request.resource.data.price == 0
+            || (request.resource.data.price >= 1.5 && request.resource.data.price <= 2.5))
+        && request.resource.data.items.size() <= 30
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 40;
+      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+    }
+
+    // Compras de packs: el documento se llama "{uidComprador}_{packId}"
+    match /stickerPurchases/{purchaseId} {
+      allow read: if signedIn()
+        && (resource.data.uid == request.auth.uid
+            || resource.data.ownerId == request.auth.uid
+            || isAdmin());
+      // El comprador crea su solicitud; el precio debe coincidir con el pack
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && purchaseId == (request.resource.data.uid + "_" + request.resource.data.packId)
+        && request.resource.data.price == request.resource.data.packPrice
+        && request.resource.data.status in ['pendiente_pago', 'pagado'];
+      // SOLO el dueño del pack (o el operador) confirma el pago recibido;
+      // el comprador NO puede marcarse "pagado" por su cuenta.
+      allow update: if signedIn()
+        && (resource.data.ownerId == request.auth.uid
+            || isAdmin());
+      allow delete: if signedIn()
+        && resource.data.uid == request.auth.uid
+        && resource.data.status == 'pendiente_pago';
     }
   }
 }
