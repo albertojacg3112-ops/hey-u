@@ -7,12 +7,12 @@
 // ============================================================
 
 export const FIREBASE_CONFIG = {
-  apiKey: "",            // ej. "AIzaSy..."
-  authDomain: "",        // ej. "hey-u-xxxxx.firebaseapp.com"
-  projectId: "",         // ej. "hey-u-xxxxx"
-  storageBucket: "",     // opcional ya: el multimedia va dentro de Firestore (sin Storage)
-  messagingSenderId: "", // ej. "123456789012"
-  appId: "",             // ej. "1:123456789012:web:abc123"
+  apiKey: "AIzaSyBXrYtp-9wIyXe5oJ9dJmCBffEvEznLdf8",
+  authDomain: "hey-u-91cf3.firebaseapp.com",
+  projectId: "hey-u-91cf3",
+  storageBucket: "hey-u-91cf3.firebasestorage.app",
+  messagingSenderId: "81984992272",
+  appId: "1:81984992272:web:8ef23ff939f548e2e1c695",
 };
 
 // ¿Activar registro por teléfono con SMS real?
