@@ -5,7 +5,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useStore } from "./store";
 import type { CatalogProduct } from "./types";
-import { EmptyState, Modal, PrimaryButton, Sheet, useEscape } from "./ui";
+import { EmptyState, IconButton, Modal, PrimaryButton, Sheet, useEscape } from "./ui";
 import { Icon } from "./icons";
 import { gradCss, money, timeAgo, fileSizeStr } from "./data";
 import { subscribeChannelMessages, type ChannelMsg, touchChannelLast, subscribeProducts, deleteProductCloud, updateProductCloud, startLiveCloud } from "./cloud";
@@ -14,6 +14,7 @@ import { uploadMediaFile } from "./storage";
 import { MImg, MVideo, MFileLink } from "./media-view";
 import { LiveOverlay } from "./live";
 import { buyProduct } from "./shop";
+import { ActionSheet, ConfirmSheet, EditSheet, EditedTag, useLongPress, type MenuAction } from "./actions";
 
 export function ChannelsTab() {
   const { s, openChannel } = useStore();
@@ -287,7 +288,7 @@ export function ChannelView({ channelId }: { channelId: string }) {
         {msgs.length === 0 && (
           <p className="text-center text-xs text-dim py-6">Aún no hay publicaciones. {ch.joined ? "¡Manda la primera!" : "Únete para ver más."}</p>
         )}
-        {msgs.map((p) => <ChannelPost key={p.id} msg={p} />)}
+        {msgs.map((p) => <ChannelPost key={p.id} msg={p} channelId={channelId} />)}
       </div>
 
       {/* Publicar en el canal */}
@@ -337,12 +338,20 @@ export function ChannelView({ channelId }: { channelId: string }) {
   );
 }
 
-// ============ Publicación del canal (rich) ============
-function ChannelPost({ msg }: { msg: ChannelMsg }) {
-  const { authUid } = useStore();
+// ============ Publicación del canal (rich, con editar/borrar por press largo) ============
+function ChannelPost({ msg, channelId }: { msg: ChannelMsg; channelId: string }) {
+  const { authUid, deleteChannelPost, editChannelPost } = useStore();
   const mine = msg.uid === authUid;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmDel, setConfirmDel] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const press = useLongPress(mine ? () => setMenuOpen(true) : undefined);
+  const menuActions: MenuAction[] = mine ? [
+    { icon: "edit", label: "Editar", onClick: () => setEditing(true) },
+    { icon: "trash", label: "Eliminar", danger: true, onClick: () => setConfirmDel(true) },
+  ] : [];
   return (
-    <div className={`flex flex-col ${mine ? "items-end" : "items-start"}`}>
+    <div className={`flex flex-col ${mine ? "items-end" : "items-start"}`} {...press}>
       {!mine && <span className="text-[10px] text-dim px-1">{msg.name || "Usuario"}</span>}
       <div className={`max-w-[85%] px-3.5 py-2.5 rounded-2xl text-sm leading-snug ${mine ? "text-white rounded-br-md" : "bg-surface2 rounded-bl-md"}`}
         style={mine ? { background: "linear-gradient(135deg, var(--accent), var(--accent2))" } : undefined}>
@@ -377,8 +386,24 @@ function ChannelPost({ msg }: { msg: ChannelMsg }) {
             <Icon name="cart" size={13} /> Producto en venta
           </span>
         )}
-        <span className="block text-[10px] opacity-70 text-right mt-1">{timeAgo(msg.time)}</span>
+        <span className="block text-[10px] opacity-70 text-right mt-1">{timeAgo(msg.time)}<EditedTag edited={msg.edited} /></span>
       </div>
+
+      {/* Acciones de tu publicación: menú con editar y eliminar */}
+      <ActionSheet open={menuOpen} onClose={() => setMenuOpen(false)} title="Opciones de tu publicación" actions={menuActions} />
+      <ConfirmSheet
+        open={confirmDel}
+        onClose={() => setConfirmDel(false)}
+        onConfirm={async () => { await deleteChannelPost(channelId, msg.id); setConfirmDel(false); }}
+        label={msg.text ? `tu publicación "${msg.text.slice(0, 40)}"` : "tu publicación y su archivo"}
+      />
+      <EditSheet
+        open={editing}
+        onClose={() => setEditing(false)}
+        initial={msg.text}
+        title="Editar publicación del canal"
+        onSave={async (text) => { await editChannelPost(channelId, msg.id, text); }}
+      />
     </div>
   );
 }
@@ -388,6 +413,9 @@ function CatalogManager({ channelId, open, onClose }: { channelId: string; open:
   const { toast } = useStore();
   const [products, setProducts] = useState<CatalogProduct[]>([]);
   const [addOpen, setAddOpen] = useState(false);
+  const [editProduct, setEditProduct] = useState<CatalogProduct | null>(null);
+  const [confirmDel, setConfirmDel] = useState<CatalogProduct | null>(null);
+  const [busyDel, setBusyDel] = useState(false);
   useEffect(() => { if (open) return subscribeProducts(channelId, setProducts); }, [channelId, open]);
 
   return (
@@ -412,10 +440,8 @@ function CatalogManager({ channelId, open, onClose }: { channelId: string; open:
                 <p className="text-[12px] font-bold" style={{ color: "#60a5fa" }}>{money(p.price)}</p>
                 <p className="text-[11px] text-dim">{p.stock === -1 ? "Stock ilimitado" : `Stock: ${p.stock}`}{!p.active && " · Oculto"}</p>
               </div>
-              <button onClick={() => { void deleteProductCloud(channelId, p.id); toast("Producto eliminado"); }}
-                className="p-2 rounded-full text-rose-400 hover:bg-rose-500/10 shrink-0" aria-label="Eliminar">
-                <Icon name="trash" size={16} />
-              </button>
+              <IconButton name="edit" size={15} onClick={() => setEditProduct(p)} label="Editar producto" />
+              <IconButton name="trash" size={15} onClick={() => setConfirmDel(p)} label="Eliminar producto" className="text-rose-400" />
             </div>
             <label className="flex items-center gap-2.5 mt-2 pt-2 border-t border-line/60 cursor-pointer">
               <input type="checkbox" checked={!!p.promoteInLive} className="w-4 h-4 accent-[var(--accent)]"
@@ -427,6 +453,24 @@ function CatalogManager({ channelId, open, onClose }: { channelId: string; open:
         ))}
       </div>
       <ProductForm channelId={channelId} open={addOpen} onClose={() => setAddOpen(false)} />
+      <ProductForm channelId={channelId} open={!!editProduct} product={editProduct ?? undefined} onClose={() => setEditProduct(null)} />
+      <ConfirmSheet
+        open={!!confirmDel}
+        onClose={() => setConfirmDel(null)}
+        onConfirm={async () => {
+          if (!confirmDel) return;
+          setBusyDel(true);
+          try {
+            await deleteProductCloud(channelId, confirmDel.id);
+            if (confirmDel.image) { const { deleteMedia } = await import("./storage"); void deleteMedia(confirmDel.image); }
+            toast("Producto eliminado");
+          } catch { toast("No se pudo eliminar"); }
+          setBusyDel(false);
+          setConfirmDel(null);
+        }}
+        busy={busyDel}
+        label={confirmDel ? `el producto "${confirmDel.title}"` : "este producto"}
+      />
       <p className="text-[11px] text-dim mt-4">Comisión de plataforma según tu nivel: Nivel 1 (Nuevo) 40% · Nivel 2 (Bronce) 30% · Nivel 3 (Plata) 20% · Nivel 4 (Oro) 12% · Nivel 5 (Diamante) 5%. Consulta tu nivel en Ajustes → Ventas.</p>
     </Modal>
   );

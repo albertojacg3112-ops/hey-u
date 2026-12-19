@@ -1,5 +1,6 @@
 // Módulo Novedades: círculos de historias, visor a pantalla completa y creador
 // Los estados se ven tocando el círculo de perfil de cada contacto (foto o video de 3-5 s)
+// Tus propios estados se pueden EDITAR (texto) y ELIMINAR con press largo o botones.
 "use client";
 import React, { useEffect, useRef, useState } from "react";
 import { useStore } from "./store";
@@ -8,12 +9,15 @@ import { Avatar, EmptyState, PrimaryButton } from "./ui";
 import { Icon, HeyULogo } from "./icons";
 import { gradCss, timeAgo } from "./data";
 import { MImg, MVideo, useMediaSrc } from "./media-view";
+import { ConfirmSheet, EditSheet, useLongPress } from "./actions";
 
 export function StoriesTab() {
-  const { s, setStoryView, openCamera, setProfileOpen } = useStore();
+  const { s, authUid, setStoryView, openCamera, setProfileOpen } = useStore();
   const [composerOpen, setComposerOpen] = useState(false);
-  const others = s.stories.filter((st) => st.userId !== (s as any).authUid);
-  const myStory = s.stories.find((st) => st.userId === (s as any).authUid);
+  // authUid vive en el contexto (no en s): corregido para que "Tu estado"
+  // detecte tus historias y no las liste en Recientes.
+  const others = s.stories.filter((st) => st.userId !== authUid);
+  const myStory = s.stories.find((st) => st.userId === authUid);
 
   return (
     <div className="flex-1 overflow-y-auto pb-28">
@@ -196,21 +200,26 @@ function StoryComposer({ onClose }: { onClose: () => void }) {
 
 // ============ Visor de estados ============
 export function StoryViewer() {
-  const { s, authUid, storyView, setStoryView, markStorySeen, sendMessage, chatOfContact, openChat, toast } = useStore();
+  const { s, authUid, storyView, setStoryView, markStorySeen, deleteStoryItem, editStoryText, sendMessage, chatOfContact, openChat, toast } = useStore();
   const [paused, setPaused] = useState(false);
   const [reply, setReply] = useState("");
   const [liked, setLiked] = useState<Record<string, boolean>>({});
+  const [confirmDel, setConfirmDel] = useState(false);
+  const [editing, setEditing] = useState(false);
   const barRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   // Resolución del medio del estado actual (hooks siempre antes de los returns)
-  const storyT = storyView ? s.stories.find((st) => st.userId === storyView.userId) : undefined;
+  // "me" significa mis propias historias: se resuelve al uid real.
+  const realViewUid = storyView ? (storyView.userId === "me" ? authUid : storyView.userId) : undefined;
+  const storyT = realViewUid ? s.stories.find((st) => st.userId === realViewUid) : undefined;
   const itemT = storyT && storyView ? storyT.items[Math.min(storyView.index, storyT.items.length - 1)] : undefined;
   const srcResolved = useMediaSrc(itemT?.src);
 
   useEffect(() => {
     if (!storyView) return;
-    const story = s.stories.find((st) => st.userId === storyView.userId);
+    const vUid = storyView.userId === "me" ? authUid : storyView.userId;
+    const story = s.stories.find((st) => st.userId === vUid);
     const item = story?.items[storyView.index];
     if (item) markStorySeen(storyView.userId, item.id);
   }, [storyView]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -229,8 +238,19 @@ export function StoryViewer() {
     else v.play().catch(() => {});
   }, [paused, storyView]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Press largo en tu propio estado → confirmación de borrado.
+  // OJO: el hook va ANTES de los returns tempranos (regla de hooks);
+  // la condición "¿es mío?" se evalúa al dispararse.
+  const storyPress = useLongPress(() => {
+    if (!storyView) return;
+    const vUid = storyView.userId === "me" ? authUid : storyView.userId;
+    const st = s.stories.find((x) => x.userId === vUid);
+    if (st && st.userId === authUid) setConfirmDel(true);
+  });
+
   if (!storyView) return null;
-  const story = s.stories.find((st) => st.userId === storyView.userId);
+  const vUidReal = storyView.userId === "me" ? authUid : storyView.userId;
+  const story = s.stories.find((st) => st.userId === vUidReal);
   if (!story || story.items.length === 0) { setStoryView(null); return null; }
   const item: StoryItem = story.items[Math.min(storyView.index, story.items.length - 1)];
   const isMine = story.userId === authUid;
@@ -282,12 +302,22 @@ export function StoryViewer() {
         <button onClick={() => setPaused((p) => !p)} className="p-2 text-white/80" aria-label={paused ? "Reproducir" : "Pausar"}>
           <Icon name={paused ? "play" : "radio"} size={18} fill={paused} />
         </button>
+        {isMine && item.kind === "text" && (
+          <button onClick={() => setEditing(true)} className="p-2 text-white/80" aria-label="Editar estado">
+            <Icon name="edit" size={18} />
+          </button>
+        )}
+        {isMine && (
+          <button onClick={() => setConfirmDel(true)} className="p-2 text-rose-400" aria-label="Eliminar estado">
+            <Icon name="trash" size={18} />
+          </button>
+        )}
         <button onClick={close} className="p-2 text-white/80" aria-label="Cerrar">
           <Icon name="x" size={20} />
         </button>
       </div>
 
-      <div className="relative flex-1 overflow-hidden" onClick={() => setPaused((p) => !p)}>
+      <div className="relative flex-1 overflow-hidden" onClick={() => setPaused((p) => !p)} {...storyPress}>
         {item.kind === "video" || (item.src?.startsWith("data:video") ?? false) ? (
           <video
             ref={videoRef}
@@ -330,9 +360,30 @@ export function StoryViewer() {
         </div>
       ) : (
         <div className="px-4 pb-[max(env(safe-area-inset-bottom),16px)] pt-3 text-center text-white/50 text-xs">
-          Tu historia desaparece en 24 horas. Publica más desde el botón de la cámara.
+          Tu historia desaparece en 24 horas. Mantén presionado para eliminarla o usa el botón de la papelera.
         </div>
       )}
+
+      {/* Confirmación de borrado y editor de estado (solo tuyos) */}
+      <ConfirmSheet
+        open={confirmDel}
+        onClose={() => setConfirmDel(false)}
+        onConfirm={async () => {
+          const wasLast = story && story.items.length <= 1;
+          await deleteStoryItem(item.id);
+          setConfirmDel(false);
+          if (wasLast) setStoryView(null);
+        }}
+        label={item.text ? `tu estado "${item.text.slice(0, 40)}"` : "tu estado y su archivo"}
+      />
+      <EditSheet
+        open={editing}
+        onClose={() => setEditing(false)}
+        initial={item.text ?? ""}
+        title="Editar estado"
+        maxLength={140}
+        onSave={async (text) => { await editStoryText(item.id, text, item.bg); }}
+      />
     </div>
   );
 }

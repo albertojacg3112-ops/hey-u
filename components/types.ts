@@ -37,6 +37,7 @@ export interface Message {
   expiresAt?: number;      // mensajes temporales
   status?: "sent" | "delivered" | "read";
   reaction?: string;
+  edited?: boolean;        // el autor corrigió el texto
 }
 
 export interface Chat {
@@ -61,6 +62,7 @@ export interface StoryItem {
   bg?: string;
   time: number;
   seen?: boolean;
+  edited?: boolean;
 }
 
 // Publicidad del feed (monetización de la app)
@@ -76,7 +78,7 @@ export interface AdItem {
 
 export interface Story { userId: ID; userName?: string; userGrad?: [string, string]; items: StoryItem[] }
 
-export interface Comment { id: ID; userId: ID; userName?: string; userGrad?: [string, string]; text: string; time: number }
+export interface Comment { id: ID; userId: ID; userName?: string; userGrad?: [string, string]; text: string; time: number; edited?: boolean }
 
 export interface Post {
   id: ID;
@@ -91,6 +93,7 @@ export interface Post {
   comments: Comment[];
   commentsCount?: number;
   time: number;
+  edited?: boolean;
 }
 
 export interface Product {

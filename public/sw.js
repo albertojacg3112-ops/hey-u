@@ -1,6 +1,11 @@
 // Service Worker de Hey U!: cache para uso offline e instalación estable
-const CACHE = "heyu-v8";
+// v9: soporte para stickers propios y la pantalla autorreparadora
+const CACHE = "heyu-v9";
 const CORE = ["/", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/logo-full.png", "/icons/bubble-azul.png"];
+
+self.addEventListener("message", (e) => {
+  if (e.data === "SKIP_WAITING") self.skipWaiting();
+});
 
 self.addEventListener("install", (e) => {
   e.waitUntil(
@@ -26,6 +31,7 @@ self.addEventListener("fetch", (e) => {
   const isStatic =
     url.pathname.startsWith("/_next/static") ||
     url.pathname.startsWith("/icons") ||
+    url.pathname.startsWith("/stickers") ||
     url.pathname.startsWith("/seed") ||
     url.pathname === "/manifest.json";
   if (isStatic) {

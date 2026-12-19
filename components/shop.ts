@@ -7,9 +7,8 @@
 // (5%–40% según nivel) cuando la entrega se confirma.
 // ============================================================
 "use client";
-import { newOrderData, paymentInstructionsText } from "./commerce";
+import { newOrderData } from "./commerce";
 import { createOrderCloud, getChannelDoc, getSalesCount, getUser, currentAuthUid, PLATFORM_UID } from "./cloud";
-import { PLATFORM_PAYMENT } from "./firebase-config";
 import type { CatalogProduct } from "./types";
 
 // Crea el pedido y entrega los detalles de pago al comprador por mensaje
@@ -35,11 +34,8 @@ export async function buyProduct(channelId: string, product: CatalogProduct, qty
     salesCount,
   });
 
-  const paymentText = paymentInstructionsText(
-    { id: "PEND", total: order.total, productTitle: order.productTitle },
-    PLATFORM_PAYMENT,
-  );
-
-  const created = await createOrderCloud(order, paymentText);
+  // El texto de pago se construye DENTRO de createOrderCloud con el ID real
+  // que Firestore asigna al pedido (antes decía "#PEND" por construirse antes).
+  const created = await createOrderCloud(order);
   return created.id;
 }

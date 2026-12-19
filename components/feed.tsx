@@ -1,9 +1,9 @@
-// Módulo Feed: publicaciones reales en la nube (fotos y videos en Storage),
-// comentarios, previsualización de enlaces con imagen e invitación de amigos
+// Módulo Feed: publicaciones reales en la nube, comentarios con edición y
+// borrado por press largo, previsualización de enlaces e invitación de amigos
 "use client";
 import React, { useState } from "react";
 import { useStore } from "./store";
-import type { Post } from "./types";
+import type { Comment, Post } from "./types";
 import { Avatar, EmptyState, PrimaryButton } from "./ui";
 import { Icon } from "./icons";
 import { timeAgo } from "./data";
@@ -11,6 +11,7 @@ import { InviteModal } from "./invite";
 import { uploadMediaFile } from "./storage";
 import { MImg, MVideo } from "./media-view";
 import { RichTextWithPreview } from "./link-preview";
+import { ActionSheet, ConfirmSheet, EditSheet, EditedTag, useLongPress, type MenuAction } from "./actions";
 
 export function FeedTab() {
   const { s, toast } = useStore();
@@ -52,17 +53,50 @@ export function FeedTab() {
   );
 }
 
+// ============ Burbuja de comentario (press largo para editar/borrar) ============
+function CommentBubble({ c, grad, mine, onMenu }: {
+  c: Comment; grad: [string, string]; mine: boolean; onMenu: () => void;
+}) {
+  const { s, authUid } = useStore();
+  const cn = mine ? (s.me.name || "Tú") : (c.userName || "Usuario");
+  const press = useLongPress(mine ? onMenu : undefined);
+  return (
+    <div className="flex items-start gap-2">
+      <Avatar name={cn} grad={mine ? s.me.grad : (c.userGrad ?? grad)} photo={mine ? s.me.photo : undefined} size={30} />
+      <div className="bg-surface2 rounded-2xl px-3 py-2 flex-1 min-w-0" {...press}>
+        <p className="text-xs font-semibold">{cn}<EditedTag edited={c.edited} /></p>
+        <p className="text-[13px] leading-snug break-words">{c.text}</p>
+      </div>
+    </div>
+  );
+}
+
 // ============ Tarjeta de publicación ============
 function PostCard({ post }: { post: Post }) {
-  const { s, authUid, likePost, addComment, loadComments, toast, chatOfContact, openChat } = useStore();
+  const { s, authUid, likePost, addComment, loadComments, deletePost, editPost, deleteComment, editComment, toast, chatOfContact, openChat } = useStore();
   const [showComments, setShowComments] = useState(false);
   const [commentsLoaded, setCommentsLoaded] = useState(false);
   const [commentText, setCommentText] = useState("");
   const [showAllComments, setShowAllComments] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmDel, setConfirmDel] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [menuComment, setMenuComment] = useState<Comment | null>(null);
+  const [confirmDelComment, setConfirmDelComment] = useState<Comment | null>(null);
+  const [editingComment, setEditingComment] = useState<Comment | null>(null);
+  const [busyDel, setBusyDel] = useState(false);
   const isMine = post.userId === authUid;
   const name = isMine ? (s.me.name || "Tú") : (post.userName || "Usuario");
   const grad = isMine ? s.me.grad : (post.userGrad ?? ["#8b5cf6", "#ec4899"]);
   const photo = isMine ? s.me.photo : undefined;
+
+  // Press largo en la publicación: abre el menú Editar/Eliminar (solo tuyas)
+  const press = useLongPress(isMine ? () => setMenuOpen(true) : undefined);
+
+  const menuActions: MenuAction[] = isMine ? [
+    { icon: "edit", label: "Editar", onClick: () => setEditing(true) },
+    { icon: "trash", label: "Eliminar", danger: true, onClick: () => setConfirmDel(true) },
+  ] : [];
 
   const share = async () => {
     try {
@@ -95,12 +129,12 @@ function PostCard({ post }: { post: Post }) {
   const visibleComments = showAllComments ? post.comments : post.comments.slice(-2);
 
   return (
-    <div className="py-4 px-4">
+    <div className="py-4 px-4" {...press}>
       <div className="flex items-center gap-3">
         <Avatar name={name} grad={grad} photo={photo} size={44} />
         <div className="flex-1 min-w-0">
           <p className="font-semibold text-sm">{name}</p>
-          <p className="text-[11px] text-dim">{timeAgo(post.time)} · Público</p>
+          <p className="text-[11px] text-dim">{timeAgo(post.time)} · Público<EditedTag edited={post.edited} /></p>
         </div>
         {!isMine && (
           <button onClick={msgAuthor} className="p-2 text-dim hover:text-ink" aria-label="Escribir mensaje">
@@ -108,7 +142,7 @@ function PostCard({ post }: { post: Post }) {
           </button>
         )}
         {isMine && (
-          <button onClick={() => toast("Puedes eliminar tu publicación desde Opciones (próximamente)")} className="p-2 text-dim" aria-label="Más opciones">
+          <button onClick={() => setMenuOpen(true)} className="p-2 text-dim hover:text-ink" aria-label="Más opciones">
             <Icon name="more" size={18} />
           </button>
         )}
@@ -139,19 +173,15 @@ function PostCard({ post }: { post: Post }) {
 
       {showComments && (
         <div className="mt-2 space-y-2">
-          {visibleComments.map((c) => {
-            const cu = c.userId === authUid;
-            const cn = cu ? (s.me.name || "Tú") : (c.userName || "Usuario");
-            return (
-              <div key={c.id} className="flex items-start gap-2">
-                <Avatar name={cn} grad={cu ? s.me.grad : (c.userGrad ?? grad)} photo={cu ? s.me.photo : undefined} size={30} />
-                <div className="bg-surface2 rounded-2xl px-3 py-2 flex-1 min-w-0">
-                  <p className="text-xs font-semibold">{cn}</p>
-                  <p className="text-[13px] leading-snug break-words">{c.text}</p>
-                </div>
-              </div>
-            );
-          })}
+          {visibleComments.map((c) => (
+            <CommentBubble
+              key={c.id}
+              c={c}
+              grad={grad}
+              mine={c.userId === authUid}
+              onMenu={() => setMenuComment(c)}
+            />
+          ))}
           {post.comments.length > 2 && !showAllComments && (
             <button onClick={() => setShowAllComments(true)} className="text-xs text-dim px-2 font-semibold">
               Ver los {post.comments.length} comentarios
@@ -176,6 +206,47 @@ function PostCard({ post }: { post: Post }) {
           </div>
         </div>
       )}
+
+      {/* Menú y confirmaciones de la publicación (press largo o botón ⋮) */}
+      <ActionSheet open={menuOpen} onClose={() => setMenuOpen(false)} title="Opciones de tu publicación" actions={menuActions} />
+      <ConfirmSheet
+        open={confirmDel}
+        onClose={() => setConfirmDel(false)}
+        onConfirm={async () => { setBusyDel(true); try { await deletePost(post.id); } finally { setBusyDel(false); } }}
+        busy={busyDel}
+        label={post.text ? `tu publicación "${post.text.slice(0, 40)}"` : "tu publicación y su foto/video"}
+      />
+      <EditSheet
+        open={editing}
+        onClose={() => setEditing(false)}
+        initial={post.text}
+        title="Editar publicación"
+        onSave={async (text) => { await editPost(post.id, text); }}
+      />
+
+      {/* Menú y confirmaciones del comentario propio */}
+      <ActionSheet
+        open={!!menuComment}
+        onClose={() => setMenuComment(null)}
+        title="Opciones de tu comentario"
+        actions={[
+          { icon: "edit", label: "Editar", onClick: () => setEditingComment(menuComment) },
+          { icon: "trash", label: "Eliminar", danger: true, onClick: () => setConfirmDelComment(menuComment) },
+        ]}
+      />
+      <ConfirmSheet
+        open={!!confirmDelComment}
+        onClose={() => setConfirmDelComment(null)}
+        onConfirm={async () => { if (confirmDelComment) await deleteComment(post.id, confirmDelComment.id); setConfirmDelComment(null); }}
+        label={confirmDelComment ? `tu comentario "${confirmDelComment.text.slice(0, 40)}"` : "tu comentario"}
+      />
+      <EditSheet
+        open={!!editingComment}
+        onClose={() => setEditingComment(null)}
+        initial={editingComment?.text ?? ""}
+        title="Editar comentario"
+        onSave={async (text) => { if (editingComment) await editComment(post.id, editingComment.id, text); }}
+      />
     </div>
   );
 }

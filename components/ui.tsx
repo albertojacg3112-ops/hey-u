@@ -73,7 +73,7 @@ export function Modal({ open, onClose, children, title, width = 400 }: {
 }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-[70] grid place-items-center p-4 bg-black/60" onClick={onClose}>
+    <div className="fixed inset-0 z-[118] grid place-items-center p-4 bg-black/60" onClick={onClose}>
       <div
         className="popin w-full rounded-3xl bg-surface border border-line shadow-2xl max-h-[85dvh] flex flex-col"
         style={{ maxWidth: `min(${width}px, calc(100dvw - 2rem))` }}
@@ -96,7 +96,7 @@ export function Sheet({ open, onClose, children, title }: {
 }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-[65] bg-black/60" onClick={onClose}>
+    <div className="fixed inset-0 z-[119] bg-black/60" onClick={onClose}>
       <div
         className="sheetup fixed bottom-0 left-0 right-0 max-h-[80dvh] overflow-y-auto rounded-t-3xl bg-surface border-t border-line pb-[env(safe-area-inset-bottom)]"
         onClick={(e) => e.stopPropagation()}

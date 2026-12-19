@@ -1,6 +1,6 @@
 // Shell principal de Hey U!: navegación, encabezado, registro y PWA
 "use client";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { StoreProvider, useStore } from "./store";
 import { ChatList, ChatView } from "./chats";
 import { StoriesTab, StoryViewer } from "./stories";
@@ -16,11 +16,16 @@ import { Avatar, PrimaryButton } from "./ui";
 import { HeyULogo, Icon } from "./icons";
 import { Tour } from "./guide";
 import { fbConfigured } from "./firebase-config";
+import { AutoRepairBoundary, Watchdog, ConnectionBanner } from "./autorepair";
 
 export default function App() {
   return (
     <StoreProvider>
-      <Shell />
+      {/* AGENTE AUTORREPARADOR: si un error de render tumba la app,
+          se repara sola o muestra la pantalla amable con recarga automática */}
+      <AutoRepairBoundary>
+        <Shell />
+      </AutoRepairBoundary>
     </StoreProvider>
   );
 }
@@ -36,6 +41,7 @@ const TABS: { id: "chats" | "stories" | "feed" | "channels" | "calls"; icon: str
 function Shell() {
   const store = useStore();
   const { s, tab, setTab, openChatId, openChannelId, storyView, camera, call, profileOpen } = store;
+  const [offline, setOffline] = useState(false);
 
   // Registrar service worker
   useEffect(() => {
@@ -43,6 +49,9 @@ function Shell() {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
   }, []);
+
+  // Vigilante global: errores JS, red y resincronización automática
+  const onStatus = useCallback((off: boolean) => setOffline(off), []);
 
   const unreadTotal = useMemo(() => s.chats.reduce((acc, c) => acc + c.unread, 0), [s.chats]);
   const headerTitle = TABS.find((t) => t.id === tab)?.label ?? "Hey U!";
@@ -137,6 +146,9 @@ function Shell() {
       <Toasts />
       <InstallBanner />
       <Splash />
+      {/* Agente autorreparador: vigilante + banner de reconexión */}
+      <Watchdog onStatus={onStatus} />
+      <ConnectionBanner offline={offline} />
       {!s.onboarded && !fbConfigured && <SetupNeeded />}
       {!s.onboarded && fbConfigured && <Onboarding />}
       {s.onboarded && <Tour />}
@@ -194,7 +206,7 @@ function Splash() {
 function Toasts() {
   const { toasts } = useStore();
   return (
-    <div className="fixed bottom-24 left-0 right-0 z-[95] flex flex-col items-center gap-2 pointer-events-none px-6">
+    <div className="fixed bottom-24 left-0 right-0 z-[160] flex flex-col items-center gap-2 pointer-events-none px-6">
       {toasts.map((t) => (
         <div key={t.id} className="fadeup bg-surface border border-line shadow-2xl rounded-2xl px-4 py-2.5 text-sm font-medium max-w-sm text-center">
           {t.msg}

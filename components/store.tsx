@@ -1,5 +1,7 @@
 // Store global de Hey U!: estado local (preferencias) + sincronización en
 // tiempo real con la nube (chats, feed, historias, canales y contactos reales).
+// Incluye la cola autorreparadora de envíos y las acciones universales
+// de editar/borrar cualquier dato enviado o subido.
 "use client";
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type {
@@ -10,6 +12,7 @@ import { SEED_VERSION, seedState, uid, GRADS } from "./data";
 import { fbConfigured } from "./firebase-config";
 import { THEMES, applyPrefs, playTone } from "./theme";
 import * as cloud from "./cloud";
+import { deleteMedia } from "./storage";
 
 const LS_KEY = "heyu_state_v6";
 
@@ -88,19 +91,28 @@ interface StoreCtx {
   markRead: (chatId: ID) => void;
   reactMsg: (chatId: ID, msgId: ID, emoji: string) => void;
   deleteMsg: (chatId: ID, msgId: ID) => void;
+  editMsg: (chatId: ID, msgId: ID, text: string) => Promise<void>;
   createGroup: (name: string, memberIds: ID[]) => Promise<ID>;
   // feed
   publishPost: (text: string, media?: string, mediaKind?: "image" | "video") => Promise<void>;
   likePost: (id: ID) => void;
   addComment: (postId: ID, text: string) => Promise<void>;
   loadComments: (postId: ID) => void;
+  deletePost: (id: ID) => Promise<void>;
+  editPost: (id: ID, text: string) => Promise<void>;
+  deleteComment: (postId: ID, commentId: ID) => Promise<void>;
+  editComment: (postId: ID, commentId: ID, text: string) => Promise<void>;
   // historias
   addStoryItem: (item: { kind: "text" | "image" | "video"; src?: string; text?: string; bg?: string }) => Promise<void>;
   markStorySeen: (userId: ID, itemId: ID) => void;
+  deleteStoryItem: (itemId: ID) => Promise<void>;
+  editStoryText: (itemId: ID, text: string, bg?: string) => Promise<void>;
   // canales
   createChannel: (name: string, description: string) => Promise<ID>;
   toggleJoinChannel: (id: ID) => void;
   postToChannel: (channelId: ID, data: { text: string; kind?: "text" | "image" | "video" | "file" | "link" | "product"; media?: string; file?: { name: string; size: string; mime: string }; link?: { url: string; title: string; desc?: string; image?: string }; productId?: string }) => Promise<void>;
+  deleteChannelPost: (channelId: ID, msgId: ID) => Promise<void>;
+  editChannelPost: (channelId: ID, msgId: ID, text: string) => Promise<void>;
   // ventas
   setMarketingOptIn: (v: boolean) => void;
   resetApp: () => void;
@@ -138,6 +150,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [deferredInstall, setDeferredInstall] = useState<any>(null);
   const [authUid, setAuthUid] = useState<string | null>(null);
   const prevLastAt = useRef<Map<string, number>>(new Map());
+  // Cola autorreparadora: mensajes que no pudieron salir por falta de red
+  const pendingSends = useRef<{ chatId: ID; chat: Chat; msg: Partial<Message>; ttl: string; tries: number }[]>([]);
 
   useEffect(() => {
     setS(loadState());
@@ -325,9 +339,35 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const media = await resolveMedia(msg.media, msg.kind);
       await cloud.sendMessageCloud({ ...chat, members: chat.members }, authUid, { ...msg, media }, s.prefs.temporaryMsgs);
     } catch {
-      toast("Sin conexión: el mensaje no se envió");
+      // AGENTE AUTORREPARADOR: en vez de perder el mensaje, queda en cola
+      // y se reenvía solo cuando vuelva la conexión (o cada 45 s).
+      pendingSends.current.push({ chatId, chat: { ...chat, members: chat.members }, msg, ttl: s.prefs.temporaryMsgs, tries: 0 });
+      toast("Sin conexión: se enviará automáticamente al reconectar");
     }
   }, [authUid, s, patchS, toast, resolveMedia]);
+
+  // Reintento automático de la cola de envíos (red, latido o pestaña visible)
+  const flushPendingSends = useCallback(async () => {
+    if (!authUid || pendingSends.current.length === 0) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    const queue = [...pendingSends.current];
+    pendingSends.current = [];
+    for (const item of queue) {
+      if (item.tries >= 6) continue; // abandonado tras 6 intentos
+      try {
+        const media = await resolveMedia(item.msg.media, item.msg.kind);
+        await cloud.sendMessageCloud(item.chat, authUid, { ...item.msg, media }, item.ttl);
+      } catch {
+        pendingSends.current.push({ ...item, tries: item.tries + 1 });
+      }
+    }
+  }, [authUid, resolveMedia]);
+
+  useEffect(() => {
+    const resync = () => { void flushPendingSends(); };
+    window.addEventListener("heyu-resync", resync);
+    return () => window.removeEventListener("heyu-resync", resync);
+  }, [flushPendingSends]);
 
   const markRead = useCallback((chatId: ID) => {
     patchS((prev) => ({ ...prev, chats: prev.chats.map((c) => (c.id === chatId ? { ...c, unread: 0 } : c)) }));
@@ -352,9 +392,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [authUid, patchS]);
 
   const deleteMsg = useCallback((chatId: ID, msgId: ID) => {
+    // Borra también el medio adjunto (foto/video/nota/archivo) para liberar espacio
+    const msg = s?.chats.find((c) => c.id === chatId)?.messages.find((m) => m.id === msgId);
+    if (msg?.media) void deleteMedia(msg.media);
     patchS((prev) => ({ ...prev, chats: prev.chats.map((c) => (c.id === chatId ? { ...c, messages: c.messages.filter((m) => m.id !== msgId) } : c)) }));
     if (authUid) cloud.deleteMsgCloud(chatId, msgId);
-  }, [authUid, patchS]);
+  }, [authUid, patchS, s?.chats]);
+
+  const editMsg = useCallback(async (chatId: ID, msgId: ID, text: string) => {
+    patchS((prev) => ({
+      ...prev,
+      chats: prev.chats.map((c) => (c.id === chatId
+        ? { ...c, messages: c.messages.map((m) => (m.id === msgId ? { ...m, text, edited: true } : m)) }
+        : c)),
+    }));
+    if (authUid) await cloud.editMsgCloud(chatId, msgId, text);
+    toast("Mensaje editado");
+  }, [authUid, patchS, toast]);
 
   const createGroup = useCallback(async (name: string, memberIds: ID[]) => {
     if (!authUid) return "";
@@ -392,6 +446,41 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     loadComments(postId);
   }, [authUid, s, loadComments]);
 
+  const deletePost = useCallback(async (id: ID) => {
+    const post = s?.posts.find((p) => p.id === id);
+    patchS((prev) => ({ ...prev, posts: prev.posts.filter((p) => p.id !== id) }));
+    if (authUid) await cloud.deletePostCloud(id, post?.media);
+    toast("Publicación eliminada");
+  }, [authUid, s?.posts, patchS, toast]);
+
+  const editPost = useCallback(async (id: ID, text: string) => {
+    patchS((prev) => ({ ...prev, posts: prev.posts.map((p) => (p.id === id ? { ...p, text, edited: true } : p)) }));
+    if (authUid) await cloud.editPostCloud(id, text);
+    toast("Publicación editada");
+  }, [authUid, patchS, toast]);
+
+  const deleteComment = useCallback(async (postId: ID, commentId: ID) => {
+    patchS((prev) => ({
+      ...prev,
+      posts: prev.posts.map((p) => (p.id === postId
+        ? { ...p, comments: p.comments.filter((c) => c.id !== commentId), commentsCount: Math.max(0, (p.commentsCount ?? p.comments.length) - 1) }
+        : p)),
+    }));
+    if (authUid) await cloud.deleteCommentCloud(postId, commentId);
+    toast("Comentario eliminado");
+  }, [authUid, patchS, toast]);
+
+  const editComment = useCallback(async (postId: ID, commentId: ID, text: string) => {
+    patchS((prev) => ({
+      ...prev,
+      posts: prev.posts.map((p) => (p.id === postId
+        ? { ...p, comments: p.comments.map((c) => (c.id === commentId ? { ...c, text, edited: true } : c)) }
+        : p)),
+    }));
+    if (authUid) await cloud.editCommentCloud(postId, commentId, text);
+    toast("Comentario editado");
+  }, [authUid, patchS, toast]);
+
   // ============ Historias ============
   const addStoryItem = useCallback(async (item: { kind: "text" | "image" | "video"; src?: string; text?: string; bg?: string }) => {
     if (!authUid || !s) return;
@@ -407,6 +496,29 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     patchS((prev) => (prev.seenStories.includes(itemId) ? prev : { ...prev, seenStories: [...prev.seenStories, itemId] }));
     if (authUid) cloud.markStorySeenCloud([itemId], authUid);
   }, [authUid, patchS]);
+
+  const deleteStoryItem = useCallback(async (itemId: ID) => {
+    const item = s?.stories.find((st) => st.items.some((i) => i.id === itemId))?.items.find((i) => i.id === itemId);
+    patchS((prev) => ({
+      ...prev,
+      stories: prev.stories.map((st) => ({ ...st, items: st.items.filter((i) => i.id !== itemId) })).filter((st) => st.items.length > 0),
+      seenStories: prev.seenStories.filter((x) => x !== itemId),
+    }));
+    if (authUid) await cloud.deleteStoryCloud(itemId, item?.src);
+    toast("Estado eliminado");
+  }, [authUid, s?.stories, patchS, toast]);
+
+  const editStoryText = useCallback(async (itemId: ID, text: string, bg?: string) => {
+    patchS((prev) => ({
+      ...prev,
+      stories: prev.stories.map((st) => ({
+        ...st,
+        items: st.items.map((i) => (i.id === itemId ? { ...i, text, bg: bg ?? i.bg, edited: true } : i)),
+      })),
+    }));
+    if (authUid) await cloud.editStoryCloud(itemId, text, bg);
+    toast("Estado editado");
+  }, [authUid, patchS, toast]);
 
   // ============ Canales ============
   const createChannel = useCallback(async (name: string, description: string) => {
@@ -431,6 +543,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (!authUid || !s) return;
     await cloud.postToChannelCloud(channelId, authUid, s.me.name || "Usuario", s.me.grad, data);
   }, [authUid, s]);
+
+  const deleteChannelPost = useCallback(async (channelId: ID, msgId: ID) => {
+    if (authUid) await cloud.deleteChannelMsgCloud(channelId, msgId);
+    toast("Publicación eliminada");
+  }, [authUid, toast]);
+
+  const editChannelPost = useCallback(async (channelId: ID, msgId: ID, text: string) => {
+    if (authUid) await cloud.editChannelMsgCloud(channelId, msgId, text);
+    toast("Publicación editada");
+  }, [authUid, toast]);
 
   // ============ Consentimientos y datos de ventas ============
   const setMarketingOptIn = useCallback((v: boolean) => {
@@ -672,10 +794,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     blockContact, unblockContact, addImportedContacts, checkContactsOnHeyU, addEvent, deleteEvent, toggleGoing,
     starMsg, unstarMsg, setParental,
     contactById, chatTitle, chatOfContact,
-    sendMessage, markRead, reactMsg, deleteMsg, createGroup,
-    publishPost, likePost, addComment, loadComments,
-    addStoryItem, markStorySeen,
-    createChannel, toggleJoinChannel, postToChannel,
+    sendMessage, markRead, reactMsg, deleteMsg, editMsg, createGroup,
+    publishPost, likePost, addComment, loadComments, deletePost, editPost, deleteComment, editComment,
+    addStoryItem, markStorySeen, deleteStoryItem, editStoryText,
+    createChannel, toggleJoinChannel, postToChannel, deleteChannelPost, editChannelPost,
     resetApp,
     } as StoreCtx;
   }, [
@@ -684,10 +806,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     register, loginExisting, logout, deleteAccount, updateMe, setPref, setPermission, acceptTerms, setTourDone, setMarketingOptIn,
     blockContact, unblockContact, addImportedContacts, checkContactsOnHeyU, addEvent, deleteEvent, toggleGoing,
     starMsg, unstarMsg, setParental,
-    contactById, chatTitle, chatOfContact, sendMessage, markRead, reactMsg, deleteMsg, createGroup,
-    publishPost, likePost, addComment, loadComments,
-    addStoryItem, markStorySeen,
-    createChannel, toggleJoinChannel, postToChannel,
+    contactById, chatTitle, chatOfContact, sendMessage, markRead, reactMsg, deleteMsg, editMsg, createGroup,
+    publishPost, likePost, addComment, loadComments, deletePost, editPost, deleteComment, editComment,
+    addStoryItem, markStorySeen, deleteStoryItem, editStoryText,
+    createChannel, toggleJoinChannel, postToChannel, deleteChannelPost, editChannelPost,
     openCamera, closeCamera,
   ]);
 

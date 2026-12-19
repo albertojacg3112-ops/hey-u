@@ -17,7 +17,9 @@ import {
   serverTimestamp, setDoc, updateDoc, where, writeBatch,
   type Firestore,
 } from "firebase/firestore";
-import { FIREBASE_CONFIG, PHONE_HASH_SALT, PHONE_ENABLED, fbConfigured, USE_EMULATOR, RTC_ICE_SERVERS } from "./firebase-config";
+import { logError } from "./autorepair";
+import { FIREBASE_CONFIG, PHONE_HASH_SALT, PHONE_ENABLED, fbConfigured, USE_EMULATOR, RTC_ICE_SERVERS, PLATFORM_PAYMENT } from "./firebase-config";
+import { paymentInstructionsText } from "./commerce";
 import { uid as localUid } from "./data";
 import type { CatalogProduct, Channel, Chat, Contact, ID, Message, Order, OrderStatus, Post, Story, StoryItem, LiveState } from "./types";
 
@@ -42,6 +44,35 @@ export function fb(): { auth: Auth; db: Firestore } | null {
 
 export function phoneReady(): boolean {
   return fbConfigured && PHONE_ENABLED;
+}
+
+// ============================================================
+// SUSCRIPCIONES RESILIENTES (agente autorreparador)
+// Si un onSnapshot falla (red, índice, permisos), se reintenta
+// solo con espera exponencial hasta 5 veces. La app nunca queda
+// “muerta” por una caída momentánea de la conexión.
+// ============================================================
+function resilientSubscribe(setup: (retry: () => void) => () => void, maxTries = 5): () => void {
+  let unsub: (() => void) | null = null;
+  let tries = 0;
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const retry = () => {
+    if (stopped) return;
+    tries += 1;
+    if (tries > maxTries) {
+      logError("snapshot", `suscripción agotó ${maxTries} reintentos`);
+      return;
+    }
+    const delay = Math.min(1200 * Math.pow(2, tries - 1), 15000);
+    timer = setTimeout(() => { if (!stopped) unsub = setup(retry); }, delay);
+  };
+  unsub = setup(retry);
+  return () => {
+    stopped = true;
+    if (timer) clearTimeout(timer);
+    try { unsub?.(); } catch { /* */ }
+  };
 }
 
 // Gancho de depuración SOLO en modo laboratorio
@@ -283,11 +314,19 @@ function toContact(d: any): Contact {
 }
 
 export function subscribeContacts(myUid: ID, cb: (contacts: Contact[]) => void): () => void {
-  const f = fb(); if (!f) { cb([]); return () => {}; }
-  return onSnapshot(collection(f.db, "users", myUid, "contacts"), (snap) => {
-    cb(snap.docs.map((d) => toContact({ uid: d.id, ...d.data() })));
-  }, () => cb([]));
+  return resilientSubscribe((retry) => {
+    const f = fb(); if (!f) { cb([]); return () => {}; }
+    return onSnapshot(collection(f.db, "users", myUid, "contacts"), (snap) => {
+      triesOk();
+      cb(snap.docs.map((d) => toContact({ uid: d.id, ...d.data() })));
+    }, (e) => { logError("snapshot", "contacts", e?.message); cb([]); retry(); });
+  });
 }
+
+// Contador de suscripciones recuperadas (para diagnóstico en Ajustes)
+let _recovered = 0;
+function triesOk() { _recovered += 1; }
+export function cloudRecoveredCount(): number { return _recovered; }
 
 // Conecta mutuamente a dos usuarios (invitación aceptada, chat nuevo, etc.)
 export async function linkFriends(a: ID, b: ID): Promise<void> {
@@ -349,13 +388,15 @@ function chatFromDoc(id: string, d: any, myUid: ID): Chat {
 }
 
 export function subscribeChats(myUid: ID, cb: (chats: Chat[]) => void): () => void {
-  const f = fb(); if (!f) { cb([]); return () => {}; }
-  const q = query(collection(f.db, "chats"), where("members", "array-contains", myUid));
-  return onSnapshot(q, (snap) => {
-    const list = snap.docs.map((d) => chatFromDoc(d.id, d.data(), myUid));
-    list.sort((a: Chat, b: Chat) => (b.lastTime ?? 0) - (a.lastTime ?? 0));
-    cb(list);
-  }, () => cb([]));
+  return resilientSubscribe((retry) => {
+    const f = fb(); if (!f) { cb([]); return () => {}; }
+    const q = query(collection(f.db, "chats"), where("members", "array-contains", myUid));
+    return onSnapshot(q, (snap) => {
+      const list = snap.docs.map((d) => chatFromDoc(d.id, d.data(), myUid));
+      list.sort((a: Chat, b: Chat) => (b.lastTime ?? 0) - (a.lastTime ?? 0));
+      cb(list);
+    }, (e) => { logError("snapshot", "chats", e?.message); cb([]); retry(); });
+  });
 }
 
 function msgFromDoc(id: string, d: any): Message {
@@ -375,18 +416,21 @@ function msgFromDoc(id: string, d: any): Message {
     time: tsMillis(d.at) || Date.now(),
     expiresAt: tsMillis(d.expiresAt) || undefined,
     reaction: d.reaction,
+    edited: !!d.edited,
     status: "read",
   } as Message;
 }
 
 export function subscribeMessages(chatId: ID, cb: (msgs: Message[]) => void): () => void {
-  const f = fb(); if (!f) { cb([]); return () => {}; }
-  const q = query(collection(f.db, "chats", chatId, "messages"), orderBy("at", "desc"), limit(120));
-  return onSnapshot(q, (snap) => {
-    const msgs = snap.docs.map((d) => msgFromDoc(d.id, d.data())).reverse();
-    const now = Date.now();
-    cb(msgs.filter((m: Message) => !m.expiresAt || m.expiresAt > now));
-  }, () => cb([]));
+  return resilientSubscribe((retry) => {
+    const f = fb(); if (!f) { cb([]); return () => {}; }
+    const q = query(collection(f.db, "chats", chatId, "messages"), orderBy("at", "desc"), limit(120));
+    return onSnapshot(q, (snap) => {
+      const msgs = snap.docs.map((d) => msgFromDoc(d.id, d.data())).reverse();
+      const now = Date.now();
+      cb(msgs.filter((m: Message) => !m.expiresAt || m.expiresAt > now));
+    }, (e) => { logError("snapshot", "messages", e?.message); cb([]); retry(); });
+  });
 }
 
 // Borra mensajes temporales vencidos de un chat (se llama al abrir el chat)
@@ -454,6 +498,77 @@ export async function deleteMsgCloud(chatId: ID, msgId: ID): Promise<void> {
   try { await deleteDoc(doc(f.db, "chats", chatId, "messages", msgId)); } catch { /* */ }
 }
 
+// Edición de mensajes: el autor corrige su texto; la nube marca "edited"
+export async function editMsgCloud(chatId: ID, msgId: ID, text: string): Promise<void> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  await updateDoc(doc(f.db, "chats", chatId, "messages", msgId), { text, edited: true });
+}
+
+// ============ Editar y borrar en todo (feed, historias, canales) ============
+export async function editPostCloud(postId: ID, text: string): Promise<void> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  await updateDoc(doc(f.db, "posts", postId), { text, edited: true });
+}
+
+export async function deletePostCloud(postId: ID, media?: string): Promise<void> {
+  const f = fb(); if (!f) return;
+  // Comentarios primero (mejor esfuerzo, uno por uno: los ajenos se quedan)
+  try {
+    const cs = await getDocs(collection(f.db, "posts", postId, "comments"));
+    for (const d of cs.docs.slice(0, 100)) {
+      try { await deleteDoc(d.ref); } catch { /* comentario de otro autor */ }
+    }
+  } catch { /* */ }
+  try { await deleteDoc(doc(f.db, "posts", postId)); } catch { /* */ }
+  if (media) {
+    const { deleteMedia } = await import("./storage");
+    void deleteMedia(media);
+  }
+}
+
+export async function editCommentCloud(postId: ID, commentId: ID, text: string): Promise<void> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  await updateDoc(doc(f.db, "posts", postId, "comments", commentId), { text, edited: true });
+}
+
+export async function deleteCommentCloud(postId: ID, commentId: ID): Promise<void> {
+  const f = fb(); if (!f) return;
+  try {
+    await deleteDoc(doc(f.db, "posts", postId, "comments", commentId));
+    await updateDoc(doc(f.db, "posts", postId), { commentsCount: increment(-1) });
+  } catch { /* */ }
+}
+
+export async function editStoryCloud(storyId: ID, text: string, bg?: string): Promise<void> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  const patch: any = { text, edited: true };
+  if (bg) patch.bg = bg;
+  await updateDoc(doc(f.db, "stories", storyId), patch);
+}
+
+export async function deleteStoryCloud(storyId: ID, media?: string): Promise<void> {
+  const f = fb(); if (!f) return;
+  try { await deleteDoc(doc(f.db, "stories", storyId)); } catch { /* */ }
+  if (media) {
+    const { deleteMedia } = await import("./storage");
+    void deleteMedia(media);
+  }
+}
+
+export async function editChannelMsgCloud(channelId: ID, msgId: ID, text: string): Promise<void> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  await updateDoc(doc(f.db, "channels", channelId, "messages", msgId), { text, edited: true });
+}
+
+export async function deleteChannelMsgCloud(channelId: ID, msgId: ID, media?: string): Promise<void> {
+  const f = fb(); if (!f) return;
+  try { await deleteDoc(doc(f.db, "channels", channelId, "messages", msgId)); } catch { /* */ }
+  if (media) {
+    const { deleteMedia } = await import("./storage");
+    void deleteMedia(media);
+  }
+}
+
 export async function createGroupCloud(name: string, memberUids: ID[], myUid: ID): Promise<string> {
   const f = fb(); if (!f) throw new Error("Sin conexión");
   const ref = await addDoc(collection(f.db, "chats"), {
@@ -482,16 +597,19 @@ function postFromDoc(id: string, d: any, myUid: ID): Post {
     likedByMe: likes.includes(myUid),
     comments: [],
     commentsCount: d.commentsCount ?? 0,
+    edited: !!d.edited,
     time: tsMillis(d.at),
   } as Post;
 }
 
 export function subscribePosts(myUid: ID, cb: (posts: Post[]) => void): () => void {
-  const f = fb(); if (!f) { cb([]); return () => {}; }
-  const q = query(collection(f.db, "posts"), orderBy("at", "desc"), limit(80));
-  return onSnapshot(q, (snap) => {
-    cb(snap.docs.map((d) => postFromDoc(d.id, d.data(), myUid)));
-  }, () => cb([]));
+  return resilientSubscribe((retry) => {
+    const f = fb(); if (!f) { cb([]); return () => {}; }
+    const q = query(collection(f.db, "posts"), orderBy("at", "desc"), limit(80));
+    return onSnapshot(q, (snap) => {
+      cb(snap.docs.map((d) => postFromDoc(d.id, d.data(), myUid)));
+    }, (e) => { logError("snapshot", "posts", e?.message); cb([]); retry(); });
+  });
 }
 
 export async function publishPostCloud(myUid: ID, name: string, grad: [string, string], text: string, media?: string, mediaKind?: "image" | "video"): Promise<void> {
@@ -507,14 +625,16 @@ export async function likePostCloud(postId: ID, myUid: ID, like: boolean): Promi
 }
 
 export function subscribeComments(postId: ID, cb: (comments: any[]) => void): () => void {
-  const f = fb(); if (!f) { cb([]); return () => {}; }
-  const q = query(collection(f.db, "posts", postId, "comments"), orderBy("at", "asc"));
-  return onSnapshot(q, (snap) => {
-    cb(snap.docs.map((d) => ({
-      id: d.id, userId: d.data().uid, userName: d.data().name ?? "", userGrad: d.data().grad,
-      text: d.data().text ?? "", time: tsMillis(d.data().at),
-    })));
-  }, () => cb([]));
+  return resilientSubscribe((retry) => {
+    const f = fb(); if (!f) { cb([]); return () => {}; }
+    const q = query(collection(f.db, "posts", postId, "comments"), orderBy("at", "asc"));
+    return onSnapshot(q, (snap) => {
+      cb(snap.docs.map((d) => ({
+        id: d.id, userId: d.data().uid, userName: d.data().name ?? "", userGrad: d.data().grad,
+        text: d.data().text ?? "", time: tsMillis(d.data().at), edited: !!d.data().edited,
+      })));
+    }, (e) => { logError("snapshot", "comments", e?.message); retry(); });
+  });
 }
 
 export async function addCommentCloud(postId: ID, myUid: ID, name: string, grad: [string, string], text: string): Promise<void> {
@@ -525,23 +645,25 @@ export async function addCommentCloud(postId: ID, myUid: ID, name: string, grad:
 
 // ---------- Historias (24 h) ----------
 function storyItemFromDoc(id: string, d: any): StoryItem {
-  return { id, kind: d.kind ?? "text", src: d.media, text: d.text, bg: d.bg, time: tsMillis(d.at), seen: false };
+  return { id, kind: d.kind ?? "text", src: d.media, text: d.text, bg: d.bg, time: tsMillis(d.at), seen: false, edited: !!d.edited };
 }
 
 export function subscribeStories(cb: (stories: Story[]) => void): () => void {
-  const f = fb(); if (!f) { cb([]); return () => {}; }
-  const q = query(collection(f.db, "stories"), where("expiresAt", ">", new Date()));
-  return onSnapshot(q, (snap) => {
-    const byUser = new Map<string, Story>();
-    for (const d of snap.docs) {
-      const data = d.data();
-      const key = data.uid;
-      if (!byUser.has(key)) byUser.set(key, { userId: key, userName: data.name ?? "", userGrad: data.grad, items: [] });
-      byUser.get(key)!.items.push(storyItemFromDoc(d.id, data));
-    }
-    for (const st of byUser.values()) st.items.sort((a, b) => a.time - b.time);
-    cb(Array.from(byUser.values()));
-  }, () => cb([]));
+  return resilientSubscribe((retry) => {
+    const f = fb(); if (!f) { cb([]); return () => {}; }
+    const q = query(collection(f.db, "stories"), where("expiresAt", ">", new Date()));
+    return onSnapshot(q, (snap) => {
+      const byUser = new Map<string, Story>();
+      for (const d of snap.docs) {
+        const data = d.data();
+        const key = data.uid;
+        if (!byUser.has(key)) byUser.set(key, { userId: key, userName: data.name ?? "", userGrad: data.grad, items: [] });
+        byUser.get(key)!.items.push(storyItemFromDoc(d.id, data));
+      }
+      for (const st of byUser.values()) st.items.sort((a, b) => a.time - b.time);
+      cb(Array.from(byUser.values()));
+    }, (e) => { logError("snapshot", "stories", e?.message); cb([]); retry(); });
+  });
 }
 
 export async function addStoryCloud(myUid: ID, name: string, grad: [string, string], item: { kind: "text" | "image" | "video"; src?: string; text?: string; bg?: string }): Promise<void> {
@@ -593,11 +715,13 @@ function channelFromDoc(id: string, d: any, myUid: ID): Channel {
 }
 
 export function subscribeChannels(myUid: ID, cb: (channels: Channel[]) => void): () => void {
-  const f = fb(); if (!f) { cb([]); return () => {}; }
-  const q = query(collection(f.db, "channels"), orderBy("createdAt", "desc"), limit(60));
-  return onSnapshot(q, (snap) => {
-    cb(snap.docs.map((d) => channelFromDoc(d.id, d.data(), myUid)));
-  }, () => cb([]));
+  return resilientSubscribe((retry) => {
+    const f = fb(); if (!f) { cb([]); return () => {}; }
+    const q = query(collection(f.db, "channels"), orderBy("createdAt", "desc"), limit(60));
+    return onSnapshot(q, (snap) => {
+      cb(snap.docs.map((d) => channelFromDoc(d.id, d.data(), myUid)));
+    }, (e) => { logError("snapshot", "channels", e?.message); cb([]); retry(); });
+  });
 }
 
 export async function createChannelCloud(myUid: ID, name: string, bio: string, grad: [string, string], ownerName: string): Promise<string> {
@@ -628,23 +752,27 @@ export interface ChannelMsg {
   file?: { name: string; size: string; mime: string };
   link?: { url: string; title: string; desc?: string; image?: string };
   productId?: string;
+  edited?: boolean;
   time: number;
 }
 
 export function subscribeChannelMessages(channelId: ID, cb: (msgs: ChannelMsg[]) => void): () => void {
-  const f = fb(); if (!f) { cb([]); return () => {}; }
-  const q = query(collection(f.db, "channels", channelId, "messages"), orderBy("at", "desc"), limit(80));
-  return onSnapshot(q, (snap) => {
-    cb(snap.docs.map((d) => {
-      const x = d.data();
-      return {
-        id: d.id, uid: x.uid, name: x.name ?? "", grad: x.grad,
-        text: x.text ?? "", kind: x.kind ?? "text", media: x.media,
-        file: x.file, link: x.link, productId: x.productId,
-        time: tsMillis(x.at),
-      };
-    }).reverse());
-  }, () => cb([]));
+  return resilientSubscribe((retry) => {
+    const f = fb(); if (!f) { cb([]); return () => {}; }
+    const q = query(collection(f.db, "channels", channelId, "messages"), orderBy("at", "desc"), limit(80));
+    return onSnapshot(q, (snap) => {
+      cb(snap.docs.map((d) => {
+        const x = d.data();
+        return {
+          id: d.id, uid: x.uid, name: x.name ?? "", grad: x.grad,
+          text: x.text ?? "", kind: x.kind ?? "text", media: x.media,
+          file: x.file, link: x.link, productId: x.productId,
+          edited: !!x.edited,
+          time: tsMillis(x.at),
+        };
+      }).reverse());
+    }, (e) => { logError("snapshot", "channelMessages", e?.message); cb([]); retry(); });
+  });
 }
 
 export interface ChannelPostData {
@@ -674,18 +802,20 @@ export async function touchChannelLast(channelId: ID, text: string): Promise<voi
 
 // ============ Catálogo de productos (canal vendedor) ============
 export function subscribeProducts(channelId: ID, cb: (products: CatalogProduct[]) => void): () => void {
-  const f = fb(); if (!f) { cb([]); return () => {}; }
-  const q = query(collection(f.db, "channels", channelId, "products"), orderBy("createdAt", "desc"), limit(120));
-  return onSnapshot(q, (snap) => {
-    cb(snap.docs.map((d) => {
-      const x = d.data();
-      return {
-        id: d.id, title: x.title ?? "Producto", price: x.price ?? 0, image: x.image,
-        desc: x.desc ?? "", stock: x.stock ?? -1, active: x.active ?? true,
-        promoteInLive: x.promoteInLive ?? false, createdAt: tsMillis(x.createdAt),
-      };
-    }));
-  }, () => cb([]));
+  return resilientSubscribe((retry) => {
+    const f = fb(); if (!f) { cb([]); return () => {}; }
+    const q = query(collection(f.db, "channels", channelId, "products"), orderBy("createdAt", "desc"), limit(120));
+    return onSnapshot(q, (snap) => {
+      cb(snap.docs.map((d) => {
+        const x = d.data();
+        return {
+          id: d.id, title: x.title ?? "Producto", price: x.price ?? 0, image: x.image,
+          desc: x.desc ?? "", stock: x.stock ?? -1, active: x.active ?? true,
+          promoteInLive: x.promoteInLive ?? false, createdAt: tsMillis(x.createdAt),
+        };
+      }));
+    }, (e) => { logError("snapshot", "products", e?.message); cb([]); retry(); });
+  });
 }
 
 export async function addProductCloud(channelId: ID, product: Omit<CatalogProduct, "id" | "createdAt">): Promise<string> {
@@ -924,10 +1054,16 @@ export function dmIdForPlatform(buyerUid: ID): string {
   return dmIdFor(buyerUid, PLATFORM_UID);
 }
 
-export async function createOrderCloud(order: Omit<Order, "id">, paymentText: string, orderIdFromRef?: string): Promise<{ id: string }> {
+export async function createOrderCloud(order: Omit<Order, "id">): Promise<{ id: string }> {
   const f = fb(); if (!f) throw new Error("Sin conexión");
   const ref = await addDoc(collection(f.db, "orders"), { ...order, createdAt: serverTimestamp() });
-  const id = orderIdFromRef ?? ref.id;
+  const id = ref.id;
+  // Texto de detalles de pago construido AQUÍ con el ID real del pedido,
+  // para que el comprador vea el folio correcto (antes decía "#PEND").
+  const paymentText = paymentInstructionsText(
+    { id, total: order.total, productTitle: order.productTitle },
+    PLATFORM_PAYMENT,
+  );
   // Mensaje de pedido en el chat oficial "Hey U! Oficial" del comprador.
   // Lo crea el propio comprador (las reglas lo permiten) y la UI muestra
   // la tarjeta oficial con los datos vivos del documento `orders`.
@@ -955,16 +1091,33 @@ export async function createOrderCloud(order: Omit<Order, "id">, paymentText: st
 // mensajes se muestran con nombre "Hey U! Oficial" en la UI.
 export const PLATFORM_UID = "heyu-oficial";
 
+// Suscripción a pedidos con respaldo automático: la consulta con orderBy("createdAt")
+// exige un índice compuesto en Firestore; si no existe aún, reintentamos con una
+// consulta simple (índice automático) y ordenamos en el cliente. Así "Mis pedidos"
+// y "Ventas" funcionan desde el primer día, con o sin índice creado.
+function subscribeOrdersFiltered(field: "sellerUid" | "buyerUid", uid: ID, cb: (orders: Order[]) => void): () => void {
+  return resilientSubscribe((retry) => {
+    const f = fb(); if (!f) { cb([]); return () => {}; }
+    const mapAndSort = (docs: { id: string; data: () => any }[]) =>
+      cb(docs.map((d) => orderFromDoc(d.id, d.data())).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)));
+    const q = query(collection(f.db, "orders"), where(field, "==", uid), orderBy("createdAt", "desc"), limit(50));
+    let unsub2: (() => void) | null = null;
+    const unsub1 = onSnapshot(q,
+      (snap) => mapAndSort(snap.docs),
+      () => {
+        const q2 = query(collection(f.db, "orders"), where(field, "==", uid), limit(50));
+        unsub2 = onSnapshot(q2, (snap) => mapAndSort(snap.docs), () => { cb([]); retry(); });
+      });
+    return () => { unsub1(); if (unsub2) unsub2(); };
+  });
+}
+
 export function subscribeOrdersForSeller(sellerUid: ID, cb: (orders: Order[]) => void): () => void {
-  const f = fb(); if (!f) { cb([]); return () => {}; }
-  const q = query(collection(f.db, "orders"), where("sellerUid", "==", sellerUid), orderBy("createdAt", "desc"), limit(50));
-  return onSnapshot(q, (snap) => cb(snap.docs.map((d) => orderFromDoc(d.id, d.data()))), () => cb([]));
+  return subscribeOrdersFiltered("sellerUid", sellerUid, cb);
 }
 
 export function subscribeOrdersForBuyer(buyerUid: ID, cb: (orders: Order[]) => void): () => void {
-  const f = fb(); if (!f) { cb([]); return () => {}; }
-  const q = query(collection(f.db, "orders"), where("buyerUid", "==", buyerUid), orderBy("createdAt", "desc"), limit(50));
-  return onSnapshot(q, (snap) => cb(snap.docs.map((d) => orderFromDoc(d.id, d.data()))), () => cb([]));
+  return subscribeOrdersFiltered("buyerUid", buyerUid, cb);
 }
 
 // Estado vivo de un pedido (para la tarjeta oficial en el chat)
@@ -1026,4 +1179,189 @@ export async function saveConsents(uid: ID, consents: Record<string, any>): Prom
       userAgent: typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 220) : "",
     }, { merge: true });
   } catch { /* */ }
+}
+
+// ============================================================
+// STICKERS Y EMOJIS PROPIOS (creador + tienda de packs)
+// Colecciones nuevas:
+//   stickerPacks/{packId}     — packs de stickers de los usuarios
+//   stickerPurchases/{uid_packId} — compras (desbloqueo de packs)
+// Precios permitidos: gratis (0) o de $1.50 a $2.50 MXN.
+// ============================================================
+export interface StickerPackDoc {
+  id: ID;
+  ownerId: ID;
+  ownerName?: string;
+  name: string;
+  items: { id: string; kind: "emoji" | "image" | "text"; emoji?: string; media?: string; bg?: string; label?: string }[];
+  price: number;          // 0 = gratis; 1.50–2.50 si es de pago
+  published: boolean;     // visible en la tienda
+  sales: number;
+  createdAt: number;
+}
+
+export interface StickerPurchaseDoc {
+  id: ID;                 // "{uid}_{packId}"
+  packId: ID;
+  packName: string;
+  packPrice: number;
+  uid: ID;                // comprador
+  buyerName?: string;
+  ownerId: ID;            // vendedor
+  ownerName?: string;
+  price: number;
+  status: "pendiente_pago" | "pagado";
+  createdAt: number;
+  paidAt?: number;
+}
+
+export const STICKER_PRICE_MIN = 1.5;
+export const STICKER_PRICE_MAX = 2.5;
+
+export function validStickerPrice(p: number): boolean {
+  return p === 0 || (p >= STICKER_PRICE_MIN && p <= STICKER_PRICE_MAX);
+}
+
+// Todos los packs (la tienda filtra "published" en el cliente para no
+// exigir índices compuestos; los packs no publicados no son sensibles)
+export function subscribeStickerPacks(cb: (packs: StickerPackDoc[]) => void): () => void {
+  return resilientSubscribe((retry) => {
+    const f = fb(); if (!f) { cb([]); return () => {}; }
+    const q = query(collection(f.db, "stickerPacks"), orderBy("createdAt", "desc"), limit(120));
+    return onSnapshot(q, (snap) => {
+      cb(snap.docs.map((d) => {
+        const x = d.data() as any;
+        return {
+          id: d.id, ownerId: x.ownerId ?? "", ownerName: x.ownerName ?? "",
+          name: x.name ?? "Pack", items: Array.isArray(x.items) ? x.items.slice(0, 40) : [],
+          price: Number(x.price) || 0, published: !!x.published, sales: Number(x.sales) || 0,
+          createdAt: tsMillis(x.createdAt),
+        };
+      }));
+    }, (e) => { logError("snapshot", "stickerPacks", e?.message); cb([]); retry(); });
+  });
+}
+
+export async function saveStickerPack(pack: Omit<StickerPackDoc, "id" | "createdAt" | "sales">, packId?: ID): Promise<string> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  if (!validStickerPrice(pack.price)) throw new Error("Precio no válido: usa $1.50 a $2.50 MXN, o gratis");
+  const ref = packId ? doc(f.db, "stickerPacks", packId) : doc(collection(f.db, "stickerPacks"));
+  await setDoc(ref, {
+    ownerId: pack.ownerId,
+    ownerName: pack.ownerName ?? "",
+    name: pack.name.slice(0, 40),
+    items: pack.items.slice(0, 30),
+    price: pack.price,
+    published: !!pack.published,
+    updatedAt: serverTimestamp(),
+  }, { merge: true });
+  return ref.id;
+}
+
+export async function deleteStickerPack(packId: ID, mediaUrls: string[]): Promise<void> {
+  const f = fb(); if (!f) return;
+  try { await deleteDoc(doc(f.db, "stickerPacks", packId)); } catch { /* */ }
+  if (mediaUrls.length) {
+    const { deleteMedia } = await import("./storage");
+    for (const m of mediaUrls) void deleteMedia(m);
+  }
+}
+
+// Compras del usuario (mis packs adquiridos)
+export function subscribeMyStickerPurchases(uid: ID, cb: (purchases: StickerPurchaseDoc[]) => void): () => void {
+  return resilientSubscribe((retry) => {
+    const f = fb(); if (!f) { cb([]); return () => {}; }
+    const q = query(collection(f.db, "stickerPurchases"), where("uid", "==", uid), limit(60));
+    return onSnapshot(q, (snap) => {
+      cb(snap.docs.map((d) => {
+        const x = d.data() as any;
+        return {
+          id: d.id, packId: x.packId, packName: x.packName ?? "", packPrice: x.packPrice ?? 0,
+          uid: x.uid, buyerName: x.buyerName, ownerId: x.ownerId, ownerName: x.ownerName,
+          price: x.price ?? 0, status: x.status ?? "pendiente_pago",
+          createdAt: tsMillis(x.createdAt), paidAt: tsMillis(x.paidAt) || undefined,
+        };
+      }));
+    }, (e) => { logError("snapshot", "stickerPurchases", e?.message); cb([]); retry(); });
+  });
+}
+
+// Ventas de un creador (para confirmar pagos recibidos)
+export function subscribeStickerSales(ownerUid: ID, cb: (purchases: StickerPurchaseDoc[]) => void): () => void {
+  return resilientSubscribe((retry) => {
+    const f = fb(); if (!f) { cb([]); return () => {}; }
+    const q = query(collection(f.db, "stickerPurchases"), where("ownerId", "==", ownerUid), limit(60));
+    return onSnapshot(q, (snap) => {
+      cb(snap.docs.map((d) => {
+        const x = d.data() as any;
+        return {
+          id: d.id, packId: x.packId, packName: x.packName ?? "", packPrice: x.packPrice ?? 0,
+          uid: x.uid, buyerName: x.buyerName, ownerId: x.ownerId, ownerName: x.ownerName,
+          price: x.price ?? 0, status: x.status ?? "pendiente_pago",
+          createdAt: tsMillis(x.createdAt), paidAt: tsMillis(x.paidAt) || undefined,
+        };
+      }));
+    }, (e) => { logError("snapshot", "stickerSales", e?.message); cb([]); retry(); });
+  });
+}
+
+// Compra: crea la solicitud y, si es de pago, manda los detalles al chat oficial
+export async function purchaseStickerPack(pack: StickerPackDoc, myUid: ID, buyerName?: string): Promise<{ status: "pagado" | "pendiente_pago" }> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  const pid = `${myUid}_${pack.id}`;
+  const free = pack.price <= 0;
+  await setDoc(doc(f.db, "stickerPurchases", pid), {
+    packId: pack.id,
+    packName: pack.name,
+    packPrice: pack.price,
+    uid: myUid,
+    buyerName: buyerName ?? "",
+    ownerId: pack.ownerId,
+    ownerName: pack.ownerName ?? "",
+    price: pack.price,
+    status: free ? "pagado" : "pendiente_pago",
+    createdAt: serverTimestamp(),
+    ...(free ? { paidAt: serverTimestamp() } : {}),
+  }, { merge: true });
+  if (!free) {
+    const paymentText = paymentInstructionsText(
+      { id: pid, total: pack.price, productTitle: `Pack de stickers: ${pack.name}` },
+      PLATFORM_PAYMENT,
+    );
+    const dm = dmIdFor(myUid, PLATFORM_UID);
+    await addDoc(collection(f.db, "chats", dm, "messages"), {
+      from: myUid, kind: "text", text: paymentText, at: serverTimestamp(),
+    });
+    await setDoc(doc(f.db, "chats", dm), {
+      type: "dm", members: [myUid, PLATFORM_UID], lastFrom: myUid,
+      lastText: `Pago de stickers: ${pack.name}`.slice(0, 90),
+      lastAt: serverTimestamp(),
+    }, { merge: true });
+  }
+  return { status: free ? "pagado" : "pendiente_pago" };
+}
+
+// El creador confirma que recibió el pago → el pack se desbloquea al comprador
+export async function confirmStickerPurchase(purchase: StickerPurchaseDoc): Promise<void> {
+  const f = fb(); if (!f) return;
+  try {
+    await updateDoc(doc(f.db, "stickerPurchases", purchase.id), { status: "pagado", paidAt: serverTimestamp() });
+    await bumpPackSales(purchase.packId);
+    // Venta completada del creador (sube su nivel de vendedor también)
+    if (purchase.ownerId) {
+      await setDoc(doc(f.db, "users", purchase.ownerId), { salesCount: increment(1), updatedAt: serverTimestamp() }, { merge: true });
+    }
+  } catch { /* */ }
+}
+
+// El comprador cancela una compra pendiente
+export async function cancelStickerPurchase(purchaseId: ID): Promise<void> {
+  const f = fb(); if (!f) return;
+  try { await deleteDoc(doc(f.db, "stickerPurchases", purchaseId)); } catch { /* */ }
+}
+
+// Incrementa el contador de ventas de un pack (tras confirmar pago)
+export async function bumpPackSales(packId: ID): Promise<void> {
+  const f = fb(); if (!f) return;
+  try { await updateDoc(doc(f.db, "stickerPacks", packId), { sales: increment(1) }); } catch { /* */ }
 }

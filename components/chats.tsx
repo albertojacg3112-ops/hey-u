@@ -16,6 +16,8 @@ import { STICKERS } from "./stickers";
 import { PLATFORM_UID, subscribeOrderDoc } from "./cloud";
 import { ORDER_STATUS_TEXT } from "./commerce";
 import { RichTextWithPreview } from "./link-preview";
+import { ConfirmSheet, EditSheet, EditedTag, useLongPress } from "./actions";
+import { MyStickersGrid, StickerStore, StickerStudio, type PackItem } from "./sticker-studio";
 
 function lastTime(chat: Chat): number {
   return chat.lastTime ?? chat.messages[chat.messages.length - 1]?.time ?? 0;
@@ -277,19 +279,22 @@ function GroupCreator({ open, onClose }: { open: boolean; onClose: () => void })
 
 // ============ Vista de conversación ============
 export function ChatView({ chatId }: { chatId: ID }) {
-  const { s, authUid, openChat, contactById, chatTitle, sendMessage, markRead, reactMsg, setCall, openCamera, toast, starMsg, unblockContact, blockContact } = useStore();
+  const { s, authUid, openChat, contactById, chatTitle, sendMessage, markRead, reactMsg, deleteMsg, editMsg, setCall, openCamera, toast, starMsg, unblockContact, blockContact } = useStore();
   const chat = s.chats.find((c) => c.id === chatId);
   const [input, setInput] = useState("");
   const [attachOpen, setAttachOpen] = useState(false);
   const [locOpen, setLocOpen] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
-  const [emojiTab, setEmojiTab] = useState<"emojis" | "stickers">("emojis");
+  const [emojiTab, setEmojiTab] = useState<"emojis" | "stickers" | "mis" | "tienda">("emojis");
+  const [studioOpen, setStudioOpen] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recSec, setRecSec] = useState(0);
   const [uploading, setUploading] = useState<string | null>(null);
   const [voiceUploading, setVoiceUploading] = useState(false);
   const [lightbox, setLightbox] = useState<Message | null>(null);
   const [menuMsg, setMenuMsg] = useState<Message | null>(null);
+  const [confirmMsg, setConfirmMsg] = useState<Message | null>(null);
+  const [editingMsg, setEditingMsg] = useState<Message | null>(null);
   const [infoOpen, setInfoOpen] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const recRef = useRef<MediaRecorder | null>(null);
@@ -320,6 +325,17 @@ export function ChatView({ chatId }: { chatId: ID }) {
   const sendSticker = async (url: string) => {
     if (isBlocked) return;
     await sendMessage(chat.id, { kind: "sticker", media: url });
+    setEmojiOpen(false);
+  };
+
+  // Sticker propio o comprado: de imagen va como medio; de emoji va como texto grande
+  const sendPackItem = async (item: PackItem) => {
+    if (isBlocked) return;
+    if (item.kind === "emoji" && item.emoji) {
+      await sendMessage(chat.id, { kind: "sticker", text: item.emoji });
+    } else if (item.media) {
+      await sendMessage(chat.id, { kind: "sticker", media: item.media });
+    }
     setEmojiOpen(false);
   };
 
@@ -378,6 +394,9 @@ export function ChatView({ chatId }: { chatId: ID }) {
     }
     setUploading(null);
   };
+
+  // El menú solo muestra Editar/Eliminar si el mensaje es tuyo
+  const menuMine = !!menuMsg && (menuMsg.from === authUid || (menuMsg.from === "me" && !authUid));
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-[var(--bg)] lg:left-auto lg:w-[460px] xl:w-[520px] lg:shadow-2xl lg:border-l lg:border-line">
@@ -448,6 +467,8 @@ export function ChatView({ chatId }: { chatId: ID }) {
           <div className="flex gap-4 mb-1.5">
             <button onClick={() => setEmojiTab("emojis")} className={`text-[13px] font-bold pb-1 ${emojiTab === "emojis" ? "text-white border-b-2" : "text-dim"}`} style={emojiTab === "emojis" ? { borderColor: "var(--accent)" } : undefined}>Emojis</button>
             <button onClick={() => setEmojiTab("stickers")} className={`text-[13px] font-bold pb-1 ${emojiTab === "stickers" ? "text-white border-b-2" : "text-dim"}`} style={emojiTab === "stickers" ? { borderColor: "var(--accent)" } : undefined}>Stickers</button>
+            <button onClick={() => setEmojiTab("mis")} className={`text-[13px] font-bold pb-1 ${emojiTab === "mis" ? "text-white border-b-2" : "text-dim"}`} style={emojiTab === "mis" ? { borderColor: "var(--accent)" } : undefined}>Mis packs</button>
+            <button onClick={() => setEmojiTab("tienda")} className={`text-[13px] font-bold pb-1 ${emojiTab === "tienda" ? "text-white border-b-2" : "text-dim"}`} style={emojiTab === "tienda" ? { borderColor: "var(--accent)" } : undefined}>Tienda</button>
           </div>
           {emojiTab === "emojis" ? (
             <div className="flex flex-wrap gap-1 max-h-40 overflow-y-auto no-scrollbar">
@@ -455,7 +476,7 @@ export function ChatView({ chatId }: { chatId: ID }) {
                 <button key={e} onClick={() => setInput((v) => v + e)} className="w-10 h-10 rounded-full text-xl hover:bg-white/10 active:scale-90 transition">{e}</button>
               ))}
             </div>
-          ) : (
+          ) : emojiTab === "stickers" ? (
             <div className="grid grid-cols-5 gap-2 max-h-40 overflow-y-auto no-scrollbar">
               {STICKERS.map((st) => (
                 <button key={st.id} onClick={() => void sendSticker(st.url)} title={st.label}
@@ -463,6 +484,14 @@ export function ChatView({ chatId }: { chatId: ID }) {
                   <img src={st.url} alt={st.label} className="w-full h-full object-contain" loading="lazy" />
                 </button>
               ))}
+            </div>
+          ) : emojiTab === "mis" ? (
+            <div className="max-h-44 overflow-y-auto no-scrollbar">
+              <MyStickersGrid onSend={(item) => void sendPackItem(item)} onCreate={() => setStudioOpen(true)} />
+            </div>
+          ) : (
+            <div className="max-h-44 overflow-y-auto no-scrollbar">
+              <StickerStore compact />
             </div>
           )}
         </div>
@@ -548,6 +577,20 @@ export function ChatView({ chatId }: { chatId: ID }) {
                 <Icon name="copy" size={17} className="text-dim" />
                 <span className="text-sm font-medium">Copiar texto</span>
               </button>
+              {menuMine && menuMsg.text && menuMsg.kind === "text" && (
+                <button onClick={() => { setEditingMsg(menuMsg); setMenuMsg(null); }}
+                  className="w-full flex items-center gap-3 p-3 rounded-2xl hover:bg-white/5 text-left">
+                  <Icon name="edit" size={17} className="text-dim" />
+                  <span className="text-sm font-medium">Editar mensaje</span>
+                </button>
+              )}
+              {menuMine && (
+                <button onClick={() => { setConfirmMsg(menuMsg); setMenuMsg(null); }}
+                  className="w-full flex items-center gap-3 p-3 rounded-2xl hover:bg-rose-500/5 text-left">
+                  <Icon name="trash" size={17} className="text-rose-400" />
+                  <span className="text-sm font-medium text-rose-400">Eliminar</span>
+                </button>
+              )}
               {chat.type === "dm" && other && !s.blocked.includes(other.id) && (
                 <button onClick={() => { blockContact(other.id); setMenuMsg(null); }}
                   className="w-full flex items-center gap-3 p-3 rounded-2xl hover:bg-rose-500/5 text-left">
@@ -559,6 +602,24 @@ export function ChatView({ chatId }: { chatId: ID }) {
           </div>
         </div>
       )}
+
+      {/* Confirmación de borrado y editor de mensaje */}
+      <ConfirmSheet
+        open={!!confirmMsg}
+        onClose={() => setConfirmMsg(null)}
+        onConfirm={() => { if (confirmMsg) deleteMsg(chat.id, confirmMsg.id); setConfirmMsg(null); }}
+        label={confirmMsg?.text ? `el mensaje "${confirmMsg.text.slice(0, 40)}"` : "este mensaje y su archivo"}
+      />
+      <EditSheet
+        open={!!editingMsg}
+        onClose={() => setEditingMsg(null)}
+        initial={editingMsg?.text ?? ""}
+        title="Editar mensaje"
+        onSave={async (text) => { if (editingMsg) await editMsg(chat.id, editingMsg.id, text); }}
+      />
+
+      {/* Estudio de stickers propios */}
+      <StickerStudio open={studioOpen} onClose={() => setStudioOpen(false)} />
     </div>
   );
 }
@@ -614,10 +675,8 @@ function MessageBubble({ msg, chat, onOpenLightbox, onLongPress }: {
   const mine = msg.from === authUid || (msg.from === "me" && !authUid);
   const isPlatform = msg.from === PLATFORM_UID;
   const author = contactById(msg.from);
-  const pressTimer = useRef<number | null>(null);
-
-  const startPress = () => { pressTimer.current = window.setTimeout(() => onLongPress(msg), 450); };
-  const endPress = () => { if (pressTimer.current) { window.clearTimeout(pressTimer.current); pressTimer.current = null; } };
+  // Press largo universal: móvil (480 ms, con vibración) o doble clic/clic derecho en PC
+  const press = useLongPress(() => onLongPress(msg));
 
   if (msg.kind === "system") {
     return (
@@ -630,13 +689,21 @@ function MessageBubble({ msg, chat, onOpenLightbox, onLongPress }: {
   const mediaTime = (
     <div className="flex items-center gap-1 justify-end mt-0.5">
       <span className="text-[10px] opacity-70">{new Date(msg.time).toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" })}</span>
+      <EditedTag edited={msg.edited} />
       <StatusTicks msg={msg} mine={mine} />
     </div>
   );
 
   let body: React.ReactNode = null;
   switch (msg.kind) {
-    case "text": body = <RichTextWithPreview text={msg.text} compact />; break;
+    case "text":
+      body = (
+        <>
+          <RichTextWithPreview text={msg.text} compact />
+          {mediaTime}
+        </>
+      );
+      break;
     case "order": body = <OrderMessageCard snap={msg.order} text={msg.text} />; break;
     case "image":
       body = (
@@ -693,7 +760,9 @@ function MessageBubble({ msg, chat, onOpenLightbox, onLongPress }: {
     case "sticker":
       body = (
         <>
-          <MImg src={msg.media} alt="Sticker" className="w-28 h-28 object-contain" />
+          {msg.media
+            ? <MImg src={msg.media} alt="Sticker" className="w-28 h-28 object-contain" />
+            : <span className="text-[64px] leading-none block px-1 select-none">{msg.text}</span>}
           {mediaTime}
         </>
       );
@@ -762,10 +831,7 @@ function MessageBubble({ msg, chat, onOpenLightbox, onLongPress }: {
     <div className={`flex ${mine ? "justify-end" : "justify-start"}`}>
       <div
         className="relative max-w-[80%]"
-        onTouchStart={startPress}
-        onTouchEnd={endPress}
-        onMouseLeave={endPress}
-        onDoubleClick={() => onLongPress(msg)}
+        {...press}
       >
         {msg.reaction && (
           <div className={`absolute -bottom-3 ${mine ? "right-2" : "left-2"} z-10 bg-surface border border-line rounded-full px-1.5 text-sm leading-5`}>
@@ -804,7 +870,7 @@ function AttachmentSheet({ open, onClose, chatId, onOpenLocation }: {
     setPct(0);
     onClose();
     try {
-      // Subida real a Firebase Storage (fotos hasta 12 MB, videos hasta 200 MB, archivos 25 MB)
+      // Subida real a Firestore (fotos hasta 12 MB, videos hasta 50 MB, archivos 25 MB)
       const res = await uploadMediaFile(authUid, file, setPct);
       if (res.kind === "video") await sendMessage(chatId, { kind: "video", media: res.url });
       else if (res.kind === "image") await sendMessage(chatId, { kind: "image", media: res.url });
@@ -862,7 +928,7 @@ function AttachmentSheet({ open, onClose, chatId, onOpenLocation }: {
             </button>
           ))}
         </div>
-        <p className="text-[11px] text-dim mt-3 text-center">Fotos hasta 12 MB · Videos hasta 200 MB · Archivos hasta 25 MB</p>
+        <p className="text-[11px] text-dim mt-3 text-center">Fotos hasta 12 MB · Videos hasta 50 MB · Archivos hasta 25 MB</p>
       </Sheet>
     </>
   );

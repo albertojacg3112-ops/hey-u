@@ -13,12 +13,14 @@ import { InviteModal } from "./invite";
 import { GuideScreen } from "./guide";
 import { phoneReady, subscribeOrdersForSeller, subscribeOrdersForBuyer } from "./cloud";
 import { sellerLevelFor, SELLER_LEVELS, ORDER_STATUS_TEXT, money } from "./commerce";
+import { StickerStudio } from "./sticker-studio";
 import type { Contact, Order } from "./types";
 
 type Screen =
   | "hub" | "cuenta" | "privacidad" | "listas" | "apariencia" | "eventos"
   | "notif" | "storage" | "parental" | "permisos"
-  | "ayuda" | "numero" | "destacados" | "bloqueados" | "info-cuenta" | "ventas" | "pedidos";
+  | "ayuda" | "numero" | "destacados" | "bloqueados" | "info-cuenta" | "ventas" | "pedidos"
+  | "stickers";
 
 export function SettingsScreen() {
   const { settingsOpen, setSettingsOpen } = useStore();
@@ -53,6 +55,7 @@ export function SettingsScreen() {
               {screen === "permisos" && <Permisos />}
               {screen === "ayuda" && <Ayuda />}
               {screen === "destacados" && <Destacados />}
+              {screen === "stickers" && <StickerStudio open onClose={() => setScreen("hub")} />}
             </div>
           </div>
         )}
@@ -69,6 +72,7 @@ const TITLE: Record<Exclude<Screen, "hub">, string> = {
   parental: "Controles parentales", permisos: "Permisos",
   ayuda: "Ayuda y soporte", destacados: "Mensajes destacados",
   ventas: "Ventas y comisiones", pedidos: "Mis pedidos",
+  stickers: "Mis stickers",
 };
 
 function SubHeader({ title, onBack }: { title: string; onBack: () => void }) {
@@ -195,6 +199,7 @@ function Hub({ onOpen, onClose }: { onOpen: (s: Screen) => void; onClose: () => 
         </SGroup>
 
         <SGroup label="Personaliza tu app">
+          <SRow icon="smile" title="Mis stickers y emojis" desc="Crea tus packs y véndelos en la tienda de la app" onClick={() => onOpen("stickers")} />
           <SRow icon="palette" title="Apariencia" desc="Colores, globos de chat, ícono de la app" onClick={() => onOpen("apariencia")} />
           <SRow icon="bell" title="Notificaciones" desc="Tonos de mensajes, grupos y llamadas" onClick={() => onOpen("notif")} />
         </SGroup>
