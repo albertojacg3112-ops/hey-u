@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 192 192">
+  <defs><radialGradient id="g" cx="35%" cy="30%" r="80%"><stop offset="0%" stop-color="#3b82f6"/><stop offset="100%" stop-color="#6366f1"/></radialGradient></defs>
+  <circle cx="96" cy="90" r="74" fill="url(#g)"/>
+  <circle cx="96" cy="90" r="74" fill="none" stroke="rgba(255,255,255,.35)" stroke-width="3"/>
+  <text x="96" y="112" font-size="80" text-anchor="middle">🫂</text>
+  <rect x="26" y="152" width="140" height="30" rx="15" fill="#0b0b16" opacity="0.85"/>
+  <text x="96" y="173" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#ffffff" text-anchor="middle">Abrazo</text>
+</svg>

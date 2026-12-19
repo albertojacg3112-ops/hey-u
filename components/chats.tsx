@@ -12,6 +12,7 @@ import { ContactInfo, GroupInfo } from "./contact-info";
 import { InviteModal, inviteText, smsHref } from "./invite";
 import { uploadMediaFile, uploadRecordedBlob } from "./storage";
 import { MImg, MVideo, MAudio, MFileLink } from "./media-view";
+import { STICKERS } from "./stickers";
 import { PLATFORM_UID, subscribeOrderDoc } from "./cloud";
 import { ORDER_STATUS_TEXT } from "./commerce";
 import { RichTextWithPreview } from "./link-preview";
@@ -282,6 +283,7 @@ export function ChatView({ chatId }: { chatId: ID }) {
   const [attachOpen, setAttachOpen] = useState(false);
   const [locOpen, setLocOpen] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const [emojiTab, setEmojiTab] = useState<"emojis" | "stickers">("emojis");
   const [recording, setRecording] = useState(false);
   const [recSec, setRecSec] = useState(0);
   const [uploading, setUploading] = useState<string | null>(null);
@@ -312,6 +314,12 @@ export function ChatView({ chatId }: { chatId: ID }) {
     if (!text || isBlocked) return;
     sendMessage(chat.id, { kind: "text", text });
     setInput("");
+    setEmojiOpen(false);
+  };
+
+  const sendSticker = async (url: string) => {
+    if (isBlocked) return;
+    await sendMessage(chat.id, { kind: "sticker", media: url });
     setEmojiOpen(false);
   };
 
@@ -434,12 +442,29 @@ export function ChatView({ chatId }: { chatId: ID }) {
         <div ref={bottomRef} />
       </div>
 
-      {/* Selector de emojis */}
+      {/* Selector de emojis y stickers */}
       {emojiOpen && (
-        <div className="glass border-t border-line px-3 py-2 flex flex-wrap gap-1">
-          {["😀", "😂", "🥲", "😍", "🤯", "😎", "👍", "🔥", "❤️", "🙏", "🎉", "😢", "🤝", "🙌", "💪", "⭐"].map((e) => (
-            <button key={e} onClick={() => setInput((v) => v + e)} className="w-10 h-10 rounded-full text-xl hover:bg-white/10 active:scale-90 transition">{e}</button>
-          ))}
+        <div className="glass border-t border-line px-3 py-2">
+          <div className="flex gap-4 mb-1.5">
+            <button onClick={() => setEmojiTab("emojis")} className={`text-[13px] font-bold pb-1 ${emojiTab === "emojis" ? "text-white border-b-2" : "text-dim"}`} style={emojiTab === "emojis" ? { borderColor: "var(--accent)" } : undefined}>Emojis</button>
+            <button onClick={() => setEmojiTab("stickers")} className={`text-[13px] font-bold pb-1 ${emojiTab === "stickers" ? "text-white border-b-2" : "text-dim"}`} style={emojiTab === "stickers" ? { borderColor: "var(--accent)" } : undefined}>Stickers</button>
+          </div>
+          {emojiTab === "emojis" ? (
+            <div className="flex flex-wrap gap-1 max-h-40 overflow-y-auto no-scrollbar">
+              {["😀", "😂", "🥲", "😍", "🤯", "😎", "🥳", "😜", "🤗", "🤔", "😴", "🥺", "😢", "😡", "👍", "👏", "🙌", "💪", "🫶", "🙏", "🔥", "✨", "⭐", "🎉", "🎂", "🍕", "☕", "🎵", "⚽", "❤️", "💔", "💕", "😭", "🤩", "🤝", "🍿"].map((e) => (
+                <button key={e} onClick={() => setInput((v) => v + e)} className="w-10 h-10 rounded-full text-xl hover:bg-white/10 active:scale-90 transition">{e}</button>
+              ))}
+            </div>
+          ) : (
+            <div className="grid grid-cols-5 gap-2 max-h-40 overflow-y-auto no-scrollbar">
+              {STICKERS.map((st) => (
+                <button key={st.id} onClick={() => void sendSticker(st.url)} title={st.label}
+                  className="rounded-2xl bg-white/5 hover:bg-white/10 active:scale-90 transition p-1.5 aspect-square">
+                  <img src={st.url} alt={st.label} className="w-full h-full object-contain" loading="lazy" />
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -661,6 +686,14 @@ function MessageBubble({ msg, chat, onOpenLightbox, onLongPress }: {
               </div>
             </div>
           </MFileLink>
+          {mediaTime}
+        </>
+      );
+      break;
+    case "sticker":
+      body = (
+        <>
+          <MImg src={msg.media} alt="Sticker" className="w-28 h-28 object-contain" />
           {mediaTime}
         </>
       );

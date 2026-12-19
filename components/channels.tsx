@@ -184,7 +184,8 @@ export function ChannelView({ channelId }: { channelId: string }) {
     try {
       const text = broadcast.trim();
       const data: any = { text: text || linkMeta!.title };
-      if (linkMeta && (text === linkMeta.url || firstUrl(text) === linkMeta.url)) {
+      const norm = (u: string) => u.replace(/\/+$/, "").toLowerCase();
+      if (linkMeta && (norm(text) === norm(linkMeta.url) || norm(firstUrl(text) ?? "") === norm(linkMeta.url))) {
         data.kind = "link";
         data.link = { url: linkMeta.url, title: linkMeta.title, desc: linkMeta.desc, image: linkMeta.image };
       }

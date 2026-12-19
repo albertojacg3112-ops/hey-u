@@ -318,7 +318,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     patchS((prev) => ({
       ...prev,
       chats: prev.chats.map((c) => (c.id === chatId
-        ? { ...c, messages: [...c.messages, optimistic], lastTime: optimistic.time, lastText: optimistic.text ?? "", lastFrom: "me" }
+        ? { ...c, messages: [...c.messages, optimistic], lastTime: optimistic.time, lastText: optimistic.text ?? (msg.kind === "sticker" ? "Sticker" : optimistic.kind === "audio" ? "Nota de voz" : ""), lastFrom: "me" }
         : c)),
     }));
     try {

@@ -3,7 +3,7 @@ export type ID = string;
 
 export type MessageKind =
   | "text" | "image" | "video" | "audio" | "file"
-  | "contact" | "location" | "link" | "product" | "order" | "system";
+  | "contact" | "location" | "link" | "product" | "order" | "system" | "sticker";
 
 export interface LiveLoc { minutes: number; startedAt: number }
 
