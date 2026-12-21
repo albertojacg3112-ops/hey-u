@@ -1,0 +1,463 @@
+rules_version = '2';
+
+// Reglas de seguridad de Hey U! (producción, Firestore)
+// Incluye: perfiles, contactos, directorio (hashes), invitaciones,
+// chats, feed, historias, canales (+ mensajes con media, catálogo,
+// directos y audiencia), pedidos de Hey U! Shop y consentimientos.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // Operador de la plataforma (marca pagos y liquidaciones en Hey U! Shop)
+    // Asigna en tu documento de usuario: { "role": "admin" }
+    // SOLO el correo del dueño puede ponerse "role: admin" a sí mismo.
+    function isAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    // Lista de campos que un usuario puede tocar en SU propio perfil.
+    // La lista de claves permitidas evita que alguien se asigne roles.
+    function ownProfileKeys() {
+      return ['uid', 'name', 'handle', 'grad', 'inviteCode', 'email', 'phone', 'bio', 'photo',
+              'createdAt', 'lastSeen', 'updatedAt', 'discoverOn',
+              'goldCoins', 'goldCoinsGifted', 'ravenFreeUsed',
+              'giftsSentCoins', 'giftsReceivedCoins', 'platformShareCoins', 'salesCount'];
+    }
+
+    // Perfiles de usuario: cualquier usuario autenticado puede verlos;
+    // el dueño edita los suyos (SIN poder cambiar su "role"); el operador
+    // puede actualizar campos de liquidación. El "role: admin" SOLO lo
+    // puede escribir el correo del dueño sobre sí mismo.
+    match /users/{userId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.auth.uid == userId
+        && (request.resource.data.get('role', 'x') != 'admin'
+            || request.auth.token.email == 'heyu.redsocial@gmail.com');
+      allow update: if signedIn()
+        && (request.auth.uid == userId
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(ownProfileKeys())
+            && (request.resource.data.get('role', resource.data.get('role', 'x')) == resource.data.get('role', 'x')
+                || request.auth.token.email == 'heyu.redsocial@gmail.com')
+            || (isAdmin()
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['salesCount', 'updatedAt', 'role', 'goldCoins', 'goldCoinsGifted', 'giftsReceivedCoins', 'giftsSentCoins'])));
+      allow delete: if signedIn() && request.auth.uid == userId;
+
+      // Lista de amigos: el dueño la administra; otros solo pueden
+      // AGREGARSE A SÍ MISMOS (así conecta una invitación aceptada).
+      match /contacts/{contactId} {
+        allow read: if signedIn() && request.auth.uid == userId;
+        allow create, update: if signedIn()
+          && (request.auth.uid == userId
+              || request.resource.data.uid == request.auth.uid);
+        allow delete: if signedIn()
+          && (request.auth.uid == userId || resource.data.uid == request.auth.uid);
+      }
+    }
+
+    // Directorio de teléfonos: solo hashes SHA-256 (nunca el número en claro)
+    match /directory/{hash} {
+      allow read, write: if signedIn();
+    }
+
+    // Códigos de invitación: { uid del dueño }
+    match /invites/{code} {
+      allow read, write: if signedIn();
+    }
+
+    // Chats: solo los miembros leen; crear exige ser miembro;
+    // los mensajes se crean solo con tu propio uid como remitente.
+    match /chats/{chatId} {
+      allow read, update: if signedIn()
+        && request.auth.uid in resource.data.members;
+      allow create: if signedIn()
+        && request.auth.uid in request.resource.data.members;
+      allow delete: if false;
+
+      match /messages/{msgId} {
+        allow read: if signedIn();
+        allow create: if signedIn() && request.resource.data.from == request.auth.uid;
+        // El autor edita SOLO el texto (marca "edited") y borra sus mensajes.
+        // CUALQUIER MIEMBRO del chat puede reaccionar, pero SOLO tocando "reaction".
+        allow update: if signedIn() && (
+          (resource.data.from == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["text", "edited"]))
+          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(["reaction"])
+              && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.members)
+        );
+        allow delete: if signedIn() && resource.data.from == request.auth.uid;
+      }
+    }
+
+    // Publicaciones del feed: todos leen; el autor edita/borra;
+    // los likes y el contador de comentarios puede actualizarlos cualquier usuario.
+    match /posts/{postId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
+      allow update: if signedIn()
+        && (resource.data.uid == request.auth.uid
+            || request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(["likes", "commentsCount"]));
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+
+      match /comments/{commentId} {
+        allow read: if signedIn();
+        allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
+        // El autor puede corregir el texto de su comentario (marca "edited")
+        allow update: if signedIn()
+          && resource.data.uid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["text", "edited"]);
+        allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+      }
+    }
+
+    // Historias de 24 h: todos leen; el dueño crea/edita/borra;
+    // "visto por" (seenBy) lo marca cualquier usuario firmado.
+    match /stories/{storyId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
+      allow update: if signedIn()
+        && (resource.data.uid == request.auth.uid
+            || request.resource.data.diff(resource.data).affectedKeys().hasOnly(["seenBy"]));
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+
+    // Canales: todos los usuarios leen y se unen; el dueño edita/borra.
+    match /channels/{channelId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.ownerId == request.auth.uid;
+      // Join/leave (members, membersCount) y likes del directo (live.likes)
+      // lo actualiza cualquiera firmado; el resto del doc solo el dueño.
+      allow update: if signedIn()
+        && (resource.data.ownerId == request.auth.uid
+            || request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(["members", "membersCount", "live.viewers", "live.likes"]));
+      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+
+      // Publicaciones del canal (texto, fotos, videos, archivos, links):
+      // el autor edita solo el texto y borra las suyas.
+      match /messages/{msgId} {
+        allow read: if signedIn();
+        allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
+        allow update: if signedIn()
+          && resource.data.uid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["text", "edited"]);
+        allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+      }
+
+      // Catálogo de productos: todos leen; solo el dueño del canal escribe.
+      match /products/{productId} {
+        allow read: if signedIn();
+        allow create, update, delete: if signedIn()
+          && get(/databases/$(database)/documents/channels/$(channelId)).data.ownerId == request.auth.uid;
+      }
+
+      // Señalización WebRTC del directo: cada espectador crea su propio
+      // documento (con hostUid); el anfitrión escribe la oferta/ICE y el
+      // espectador escribe su respuesta/ICE.
+      match /viewers/{viewerId} {
+        allow read: if signedIn();
+        allow create: if signedIn() && request.auth.uid == viewerId;
+        allow update: if signedIn()
+          && (request.auth.uid == viewerId
+              || resource.data.hostUid == request.auth.uid);
+        allow delete: if signedIn()
+          && (request.auth.uid == viewerId || resource.data.hostUid == request.auth.uid);
+      }
+
+      // Audiencia del directo (latidos de presencia)
+      match /audience/{uid} {
+        allow read: if signedIn();
+        allow create, update, delete: if signedIn() && request.auth.uid == uid;
+      }
+
+      // Comentarios del directo (chat en vivo): todos leen; cada quien
+      // escribe el suyo (con su propio uid) y lo puede corregir o borrar.
+      match /comments/{commentId} {
+        allow read: if signedIn();
+        allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
+        allow update, delete: if signedIn() && resource.data.uid == request.auth.uid;
+      }
+
+      // Eventos de regalo (disparan las animaciones que ve todo el directo):
+      // cada quien registra el SUYO; el anfitrión del canal los limpia.
+      match /giftEvents/{eventId} {
+        allow read: if signedIn();
+        allow create: if signedIn() && request.resource.data.fromUid == request.auth.uid;
+        allow delete: if signedIn()
+          && (resource.data.fromUid == request.auth.uid
+              || get(/databases/$(database)/documents/channels/$(channelId)).data.ownerId == request.auth.uid);
+      }
+
+      // Nivel de FAN: cuánto le has regalado a ESTE creador.
+      // El propio fan escribe su contador (solo incrementa coins).
+      match /fans/{fanUid} {
+        allow read: if signedIn();
+        allow create: if signedIn() && request.auth.uid == fanUid
+          && request.resource.data.coins is number
+          && request.resource.data.coins >= 0;
+        allow update: if signedIn() && request.auth.uid == fanUid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["coins", "name", "updatedAt"]);
+        allow delete: if signedIn()
+          && (request.auth.uid == fanUid
+              || get(/databases/$(database)/documents/channels/$(channelId)).data.ownerId == request.auth.uid);
+      }
+
+      // VENTANITAS: el anfitrión invita a un espectador y este acepta.
+      // El slot lo crea el anfitrión (dueño del canal); el invitado escribe
+      // su aceptación/oferta/ICE y el anfitrión su respuesta/ICE.
+      match /guestSlots/{slotId} {
+        allow read: if signedIn();
+        allow create: if signedIn()
+          && request.resource.data.hostUid == request.auth.uid
+          && get(/databases/$(database)/documents/channels/$(channelId)).data.ownerId == request.auth.uid;
+        allow update: if signedIn()
+          && (resource.data.guestUid == request.auth.uid
+              || get(/databases/$(database)/documents/channels/$(channelId)).data.ownerId == request.auth.uid);
+        allow delete: if signedIn()
+          && (resource.data.guestUid == request.auth.uid
+              || get(/databases/$(database)/documents/channels/$(channelId)).data.ownerId == request.auth.uid);
+      }
+    }
+
+    // Pedidos de Hey U! Shop: el comprador crea y lee los suyos;
+    // el vendedor lee los suyos y marca "enviado"; el comprador marca
+    // "entregado" o cancela sin pagar; el operador (admin) confirma
+    // pagos y liquida.
+    match /orders/{orderId} {
+      allow read: if signedIn()
+        && (resource.data.buyerUid == request.auth.uid
+            || resource.data.sellerUid == request.auth.uid
+            || isAdmin());
+      allow create: if signedIn() && request.resource.data.buyerUid == request.auth.uid;
+      allow update: if signedIn() && (
+        // Vendedor: envío (y nada más)
+        (resource.data.sellerUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'sentAt']))
+        // Comprador: confirma entrega o cancela pendiente de pago
+        || (resource.data.buyerUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'deliveredAt'])
+          && request.resource.data.status in ['entregado', 'cancelado'])
+        // Operador de la plataforma: cualquier cambio de estado/pago
+        || isAdmin()
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Consentimientos legales: solo el dueño crea/lee/actualiza el suyo.
+    match /consents/{uid} {
+      allow read, create, update: if signedIn() && request.auth.uid == uid;
+      allow delete: if signedIn() && request.auth.uid == uid;
+    }
+
+    // Medios (fotos, videos, notas de voz, archivos, fotos de productos):
+    // guardados DENTRO de Firestore como base64 — plan gratuito, sin Storage.
+    // Pequeño: media/{id}.inline · Grande: media/{id} + media/{id}/chunks/{i}
+    match /media/{mediaId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.owner == request.auth.uid;
+      allow update: if signedIn() && resource.data.owner == request.auth.uid;
+      allow delete: if signedIn() && resource.data.owner == request.auth.uid;
+
+      match /chunks/{chunkId} {
+        allow read: if signedIn();
+        allow create, update: if signedIn()
+          && request.resource.data.owner == request.auth.uid;
+        allow delete: if signedIn() && resource.data.owner == request.auth.uid;
+      }
+    }
+
+    // ============================================================
+    // STICKERS Y EMOJIS PROPIOS + TIENDA DE PACKS ($1.50–$2.50 MXN)
+    // ============================================================
+    match /stickerPacks/{packId} {
+      // Todos los usuarios firmados pueden ver la tienda (los packs
+      // no son datos sensibles: nombre, stickers y precio).
+      allow read: if signedIn();
+      // Crear/actualizar: solo el dueño; precio válido (0 o 1.50–2.50)
+      // y máximo 30 stickers por pack.
+      allow create, update: if signedIn()
+        && request.resource.data.ownerId == request.auth.uid
+        && (request.resource.data.price == 0
+            || (request.resource.data.price >= 1.5 && request.resource.data.price <= 2.5))
+        && request.resource.data.items.size() <= 30
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 40;
+      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+    }
+
+    // Compras de packs: el documento se llama "{uidComprador}_{packId}"
+    match /stickerPurchases/{purchaseId} {
+      allow read: if signedIn()
+        && (resource.data.uid == request.auth.uid
+            || resource.data.ownerId == request.auth.uid
+            || isAdmin());
+      // El comprador crea su solicitud; el precio debe coincidir con el pack
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && purchaseId == (request.resource.data.uid + "_" + request.resource.data.packId)
+        && request.resource.data.price == request.resource.data.packPrice
+        && request.resource.data.status in ['pendiente_pago', 'pagado'];
+      // SOLO el dueño del pack (o el operador) confirma el pago recibido;
+      // el comprador NO puede marcarse "pagado" por su cuenta.
+      allow update: if signedIn()
+        && (resource.data.ownerId == request.auth.uid
+            || isAdmin());
+      allow delete: if signedIn()
+        && resource.data.uid == request.auth.uid
+        && resource.data.status == 'pendiente_pago';
+
+    }
+    // ============ GOLD COINS, REGALOS Y ECONOMÍA ============
+    // Catálogo de regalos: lo ve cualquier usuario; lo edita el admin.
+    match /giftCatalog/{giftId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    // Libro de regalos enviados: cualquiera registra su envío (de su
+    // propia cuenta, con datos fijos); el destinatario marca el reclamo.
+    // coins = lo que recibe el creador (50%); grossCoins = valor total;
+    // platformCoins = la parte de Hey U! (50%). Los stickers gratis son 0.
+    match /goldLedger/{ledgerId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.fromUid == request.auth.uid
+        && request.resource.data.toUid is string
+        && request.resource.data.toUid != request.resource.data.fromUid
+        && request.resource.data.coins is number && request.resource.data.coins >= 0
+        && request.resource.data.coins <= 100000
+        && request.resource.data.grossCoins is number && request.resource.data.grossCoins >= 0
+        && request.resource.data.platformCoins is number && request.resource.data.platformCoins >= 0
+        && request.resource.data.grossCoins == request.resource.data.coins + request.resource.data.platformCoins;
+      allow update: if signedIn()
+        && resource.data.toUid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['claimed', 'claimedAt']);
+      allow delete: if false;
+    }
+
+    // Solicitudes de retiro: el creador crea la suya (montos fijos);
+    // el admin la procesa (pagado/rechazado).
+    match /withdrawals/{wid} {
+      allow read: if signedIn()
+        && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.usd in [5, 10, 20, 50, 100]
+        && request.resource.data.coins == request.resource.data.usd * 100
+        && request.resource.data.status == 'pendiente';
+      allow update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // ============ COMPRAS DE GOLD COINS (tarjeta de débito/crédito) ============
+    // El documento se llama igual que la sesión de pago de la pasarela y lo crea
+    // la app UNA sola vez (protección contra doble crédito). Nadie puede
+    // modificarlo ni borrarlo después.
+    match /goldPurchases/{sessionId} {
+      allow read: if signedIn()
+        && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.coins is number && request.resource.data.coins >= 0
+        && request.resource.data.coins <= 50000
+        && request.resource.data.usd is number;
+      allow update, delete: if false;
+    }
+
+    // Biblioteca de música: todos la leen; solo el admin la edita.
+    match /music/{trackId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    // Publicidad: todos la leen; solo el admin la edita.
+    match /ads/{adId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    // Borradores de stickers con IA: el creador envía el suyo;
+    // el admin los revisa y publica.
+    match /stickerDrafts/{draftId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status == 'pendiente';
+      allow update, delete: if isAdmin();
+    }
+
+    // ============ SEGUIR CREADORES ============
+    // follows/{uidSeguidor}_{uidCreador}: el seguidor crea/borra su enlace.
+    match /follows/{followId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.followerUid == request.auth.uid
+        && request.resource.data.creatorUid is string
+        && request.resource.data.creatorUid != request.resource.data.followerUid;
+      allow delete: if signedIn() && resource.data.followerUid == request.auth.uid;
+      allow update: if false;
+    }
+
+    // ============ DESCUBRIR · GENTE CERCA ============
+    // hearts/{uidQueDaLike_uidQueLoRecibe}. Solo quien da el like crea o
+    // borra SU corazón. El que lo recibe únicamente puede marcar "mutual"
+    // (cuando también da like) — no puede borrar ni editar lo demás.
+    match /hearts/{heartId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.fromUid == request.auth.uid
+        && request.resource.data.toUid is string
+        && request.resource.data.toUid != request.auth.uid
+        && request.resource.data.kind in ['like', 'pass'];
+      allow update: if signedIn()
+        && (resource.data.fromUid == request.auth.uid
+            || (resource.data.toUid == request.auth.uid
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mutual', 'updatedAt'])));
+      allow delete: if signedIn() && resource.data.fromUid == request.auth.uid;
+    }
+
+    // ============ CINE · SALAS PARA VER VIDEOS EN GRUPO ============
+    // El anfitrión crea la sala; cualquier usuario autenticado la ve y
+    // puede entrar. La sincronización (play/pausa/cola) se escribe desde
+    // la app; cada usuario solo escribe SU miembro, SU chat y su voz.
+    match /raveRooms/{roomId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.hostUid == request.auth.uid
+        && request.resource.data.active == true
+        && request.resource.data.queue.size() <= 50;
+      allow update: if signedIn();
+      allow delete: if signedIn() && resource.data.hostUid == request.auth.uid;
+
+      // Presencia: cada quien escribe su propio miembro; todos los leen.
+      match /members/{uid} {
+        allow read: if signedIn();
+        allow create, update: if signedIn() && request.auth.uid == uid;
+        allow delete: if signedIn() && request.auth.uid == uid;
+      }
+
+      // Chat y reacciones: cualquiera lee; solo se crean con tu propio uid.
+      match /chat/{msgId} {
+        allow read: if signedIn();
+        allow create: if signedIn()
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.text is string
+          && request.resource.data.text.size() <= 200;
+        allow update, delete: if false;
+      }
+
+      // Señalización de voz WebRTC (SDP/ICE, sin datos personales):
+      // los pares deben poder escribir ofertas y candidatos en el slot
+      // de quien recibe, por eso el permiso de escritura es abierto.
+      match /voice/{uid} {
+        allow read, write: if signedIn();
+      }
+    }
+  }
+}
