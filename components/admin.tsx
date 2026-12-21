@@ -1,0 +1,543 @@
+// ============================================================
+// PANEL DE ADMINISTRADOR DE HEY U!
+// Solo para heyu.redsocial@gmail.com (dueño de la red).
+// Resumen (50/50) · Usuarios · Stickers + animaciones · Música · Publicidad · Retiros · IA
+// ============================================================
+"use client";
+import React, { useEffect, useMemo, useState } from "react";
+import { useStore } from "./store";
+import { Icon } from "./icons";
+import { Avatar } from "./ui";
+import {
+  adminStats, subscribeAllUsers, adminDeleteUserDoc, adminGiveCoins, type AdminUserRow, type AdminStats,
+  subscribeGiftCatalog, adminSetGift, adminDeleteGift, type GiftItem,
+  subscribeMusic, adminAddMusic, adminDeleteMusic, type MusicTrack,
+  subscribeAds, adminSetAd, adminDeleteAd, type AdDoc,
+  subscribeWithdrawals, adminProcessWithdrawal, type WithdrawalDoc,
+  subscribeStickerDrafts, adminSetDraftStatus, type StickerDraft,
+  subscribeGoldPurchases, type GoldPurchaseDoc,
+  isEmailAdmin,
+} from "./cloud";
+import { coinsToUsd } from "./gifts";
+import { GIFT_ANIMATIONS, autoAnimFor, GiftFx } from "./gift-animations";
+
+type Section = "resumen" | "usuarios" | "monedas" | "regalos" | "musica" | "publicidad" | "retiros" | "ia";
+
+const TITLES: Record<Section, string> = {
+  resumen: "Resumen de la red",
+  usuarios: "Usuarios",
+  monedas: "Compras de Gold Coins",
+  regalos: "Stickers de regalos",
+  musica: "Música de la app",
+  publicidad: "Publicidad",
+  retiros: "Retiros de creadores",
+  ia: "Stickers con IA (borradores)",
+};
+
+export function AdminPanel({ onClose }: { onClose: () => void }) {
+  const { s, toast } = useStore();
+  const [section, setSection] = useState<Section>("resumen");
+  const isAdmin = isEmailAdmin(s.email);
+  if (!isAdmin) return null;
+
+  const close = onClose;
+  return (
+    <div className="fixed inset-0 z-[110] bg-[var(--bg)] flex flex-col">
+      <header className="glass border-b border-line flex items-center gap-3 px-4 py-3">
+        <button onClick={close} className="p-2 rounded-full hover:bg-white/10"><Icon name="x" size={20} /></button>
+        <div className="flex-1 min-w-0">
+          <h1 className="font-bold truncate">Panel de administrador</h1>
+          <p className="text-[11px] text-dim truncate">{s.email} · dueño de Hey U!</p>
+        </div>
+        {section !== "resumen" && (
+          <button onClick={() => setSection("resumen")} className="text-xs font-bold text-dim hover:text-ink px-3 py-2 rounded-full hover:bg-white/10">Inicio</button>
+        )}
+      </header>
+
+      <div className="flex-1 overflow-y-auto">
+        <div className="max-w-[640px] w-full mx-auto p-4">
+          <div className="flex gap-2 overflow-x-auto pb-3 -mt-1">
+            {(Object.keys(TITLES) as Section[]).map((k) => (
+              <button key={k} onClick={() => setSection(k)}
+                className={`whitespace-nowrap text-xs font-bold px-3.5 py-2 rounded-full border transition ${section === k ? "grad text-white border-transparent" : "border-line text-dim hover:bg-white/5"}`}>
+                {TITLES[k]}
+              </button>
+            ))}
+          </div>
+
+          {section === "resumen" && <Resumen onGo={setSection} />}
+          {section === "usuarios" && <Usuarios toast={toast} />}
+          {section === "monedas" && <Compras toast={toast} />}
+          {section === "regalos" && <Regalos toast={toast} />}
+          {section === "musica" && <Musica toast={toast} />}
+          {section === "publicidad" && <Publicidad toast={toast} />}
+          {section === "retiros" && <Retiros toast={toast} />}
+          {section === "ia" && <Borradores toast={toast} />}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============ Resumen ============
+function Resumen({ onGo }: { onGo: (s: Section) => void }) {
+  const [st, setSt] = useState<AdminStats | null>(null);
+  const [rows, setRows] = useState<AdminUserRow[]>([]);
+  useEffect(() => { adminStats().then(setSt).catch(() => setSt(null)); }, []);
+  useEffect(() => subscribeAllUsers(setRows), []);
+  // Contabilidad 50/50: lo que quedó en manos de los creadores vs Hey U!
+  const creatorsCoins = rows.reduce((a, r) => a + (r.giftsReceivedCoins ?? 0), 0);
+  const platformCoins = rows.reduce((a, r) => a + (r.platformShareCoins ?? 0), 0);
+  const cards: { label: string; value?: number; go?: Section }[] = [
+    { label: "Usuarios", value: st?.users, go: "usuarios" },
+    { label: "Publicaciones", value: st?.posts },
+    { label: "Wyless", value: st?.chats },
+    { label: "Zyless", value: st?.channels },
+    { label: "Pedidos Shop", value: st?.orders },
+    { label: "Regalos enviados", value: st?.gifts },
+    { label: "Retiros pendientes", value: undefined, go: "retiros" },
+    { label: "Anuncios activos", value: st?.ads, go: "publicidad" },
+    { label: "Pistas de música", value: st?.music, go: "musica" },
+    { label: "Borradores IA", value: st?.drafts, go: "ia" },
+  ];
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-2 gap-3">
+        {cards.map((c) => (
+          <button key={c.label} onClick={() => c.go && onGo(c.go)}
+            className="rounded-3xl border border-line bg-surface p-4 text-left hover:bg-white/5 transition">
+            <p className="text-[11px] text-dim">{c.label}</p>
+            <p className="text-2xl font-extrabold mt-1">{c.value ?? "—"}</p>
+          </button>
+        ))}
+      </div>
+      {/* Dinero del 50/50 de los directos */}
+      <div className="rounded-3xl border border-line bg-surface p-4">
+        <p className="font-bold text-sm">Dinero de los directos (50/50)</p>
+        <div className="grid grid-cols-2 gap-3 mt-3">
+          <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/25 p-3">
+            <p className="text-[11px] text-dim">Ganancia de Hey U! (50%)</p>
+            <p className="text-2xl font-extrabold text-emerald-400">${(platformCoins / 100).toFixed(2)}</p>
+            <p className="text-[10px] text-dim">{platformCoins} 🪙 acumulados</p>
+          </div>
+          <div className="rounded-2xl bg-white/5 border border-line p-3">
+            <p className="text-[11px] text-dim">Ganado por creadores (50%)</p>
+            <p className="text-2xl font-extrabold">${(creatorsCoins / 100).toFixed(2)}</p>
+            <p className="text-[10px] text-dim">{creatorsCoins} 🪙 por liquidar</p>
+          </div>
+        </div>
+        <p className="text-[10px] text-dim mt-2">Cada regalo se reparte a la mitad entre el creador y la plataforma. Aquí aparece el total desde el inicio.</p>
+      </div>
+    </div>
+  );
+}
+
+// ============ Usuarios ============
+function Usuarios({ toast }: { toast: (m: string) => void }) {
+  const [rows, setRows] = useState<AdminUserRow[]>([]);
+  const [q, setQ] = useState("");
+  useEffect(() => subscribeAllUsers(setRows), []);
+  const filtered = useMemo(() => {
+    const t = q.trim().toLowerCase();
+    if (!t) return rows;
+    return rows.filter((r) => (r.name || "").toLowerCase().includes(t) || (r.email || "").toLowerCase().includes(t) || r.uid.includes(t));
+  }, [rows, q]);
+
+  const del = async (r: AdminUserRow) => {
+    if (!window.confirm(`¿Borrar el perfil de "${r.name || r.uid}"? También borra su saldo y su perfil de la red. La cuenta de acceso (contraseña) se elimina aparte desde Firebase Console.`)) return;
+    try {
+      await adminDeleteUserDoc(r.uid);
+      toast("Perfil borrado de la red");
+    } catch {
+      toast("No se pudo borrar (verifica tu correo como admin)");
+    }
+  };
+  const give = async (r: AdminUserRow) => {
+    const v = window.prompt(`¿Cuántos Gold Coins REGALADOS por la app darle a "${r.name || r.uid}"? (No se pueden retirar como dinero; solo uso interno)`, "100");
+    const n = Number(v);
+    if (!n || n <= 0) return;
+    try {
+      await adminGiveCoins(r.uid, Math.round(n));
+      toast(`Le regalaste ${Math.round(n)} coins de uso interno`);
+    } catch {
+      toast("No se pudo enviar (verifica tu correo como admin)");
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar por nombre, correo o ID"
+        className="w-full bg-surface border border-line rounded-2xl px-4 py-3 text-sm outline-none focus:border-[var(--accent)]" />
+      <p className="text-[11px] text-dim px-1">{rows.length} usuarios en total</p>
+      {filtered.map((r) => (
+        <div key={r.uid} className="rounded-3xl border border-line bg-surface p-4 flex items-center gap-3">
+          <Avatar name={r.name || "?"} grad={["#8b5cf6", "#ec4899"]} size={40} />
+          <div className="flex-1 min-w-0">
+            <p className="font-semibold text-sm truncate">{r.name || "—"} {r.role === "admin" && <span className="text-[10px] grad text-white px-1.5 py-0.5 rounded-full ml-1">admin</span>}</p>
+            <p className="text-[11px] text-dim truncate">{r.email || r.phone || r.uid}</p>
+            <p className="text-[11px] text-dim">{r.goldCoins ?? 0} 🪙 compradas · {r.goldCoinsGifted ?? 0} 🪙 regaladas · ganó {coinsToUsd(r.giftsReceivedCoins ?? 0).toFixed(2)} USD</p>
+          </div>
+          <button onClick={() => give(r)} className="text-xs font-bold px-3 py-2 rounded-full border border-line hover:bg-white/5 shrink-0" title="Regalar coins">🪙</button>
+          <button onClick={() => del(r)} className="text-xs font-bold px-3 py-2 rounded-full bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 shrink-0">Borrar</button>
+        </div>
+      ))}
+      {filtered.length === 0 && <p className="text-sm text-dim text-center py-6">Sin resultados</p>}
+    </div>
+  );
+}
+
+// ============ Compras de Gold Coins (ingresos reales de la app) ============
+function Compras({ toast }: { toast: (m: string) => void }) {
+  const [list, setList] = useState<GoldPurchaseDoc[]>([]);
+  useEffect(() => subscribeGoldPurchases(setList), []);
+  const reales = list.filter((p) => !p.demo);
+  const totalUsd = reales.reduce((a, p) => a + (p.usd ?? 0), 0);
+  const totalCoins = reales.reduce((a, p) => a + (p.coins ?? 0), 0);
+  return (
+    <div className="space-y-3">
+      <div className="rounded-3xl border border-line bg-surface p-4">
+        <p className="font-bold text-sm">Ingresos por venta de Gold Coins</p>
+        <div className="grid grid-cols-3 gap-2 mt-3">
+          <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/25 p-3">
+            <p className="text-[10px] text-dim">Total cobrado</p>
+            <p className="text-xl font-extrabold text-emerald-400">${totalUsd.toFixed(2)}</p>
+          </div>
+          <div className="rounded-2xl bg-white/5 border border-line p-3">
+            <p className="text-[10px] text-dim">Compras reales</p>
+            <p className="text-xl font-extrabold">{reales.length}</p>
+          </div>
+          <div className="rounded-2xl bg-white/5 border border-line p-3">
+            <p className="text-[10px] text-dim">Monedas vendidas</p>
+            <p className="text-xl font-extrabold">{totalCoins.toLocaleString("en-US")} 🪙</p>
+          </div>
+        </div>
+        <p className="text-[10px] text-dim mt-2">Cada moneda se vende a $0.01 USD · pago con tarjeta por la pasarela de pagos. Las compras en modo pruebas no suman ingresos.</p>
+      </div>
+      {list.length === 0 && <p className="text-sm text-dim text-center py-6">Aún no hay compras de monedas</p>}
+      {list.map((p) => (
+        <div key={p.id} className="rounded-3xl border border-line bg-surface p-4 flex items-center gap-3">
+          <span className="text-2xl">🪙</span>
+          <div className="flex-1 min-w-0">
+            <p className="font-semibold text-sm truncate">{p.name || p.uid}</p>
+            <p className="text-[11px] text-dim">
+              {p.coins.toLocaleString("en-US")} 🪙 · ${p.usd} USD · {p.demo ? <span className="text-amber-400">modo pruebas</span> : "tarjeta"}
+            </p>
+          </div>
+          <span className="text-[10px] text-dim shrink-0">
+            {p.createdAt?.seconds ? new Date(p.createdAt.seconds * 1000).toLocaleDateString("es-MX", { day: "numeric", month: "short" }) : ""}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ============ Stickers para regalar (lista + "+ Agregar sticker") ============
+const EMOJI_PICKS = ["✏️", "👟", "🤍", "🍩", "🧽", "📚", "👓", "🎀", "🧢", "🧦", "💙", "📔", "🎈", "🎁", "🌹", "🔥", "⭐", "👑", "💎", "🚀", "🪙", "🎉", "💖", "🎸"];
+const COLOR_PICKS = ["#f59e0b", "#ec4899", "#7c3aed", "#3b82f6", "#10b981", "#ef4444", "#f97316"];
+
+function Regalos({ toast }: { toast: (m: string) => void }) {
+  const [items, setItems] = useState<GiftItem[]>([]);
+  const [formOpen, setFormOpen] = useState(false);
+  useEffect(() => subscribeGiftCatalog((l) => setItems(l || [])), []);
+
+  return (
+    <div className="space-y-3">
+      <p className="text-[11px] text-dim px-1">100 Gold Coins = $1 USD. Estos stickers aparecen en los directos y todos ven su animación.</p>
+
+      {/* Botón grande "+ Agregar sticker" */}
+      <button onClick={() => setFormOpen(true)}
+        className="w-full grad text-white font-extrabold rounded-3xl py-4 text-sm flex items-center justify-center gap-2 active:scale-[.99] transition shadow-lg">
+        <Icon name="plus" size={18} /> Agregar sticker
+      </button>
+
+      {/* Lista de stickers */}
+      <div className="grid grid-cols-3 gap-2">
+        {items.map((g) => (
+          <div key={g.id} className="rounded-2xl border border-line bg-surface p-3 text-center relative">
+            <button onClick={async () => { try { await adminDeleteGift(g.id); } catch { toast("No se pudo borrar"); } }}
+              className="absolute top-1.5 right-1.5 text-dim hover:text-rose-400" aria-label="Borrar"><Icon name="x" size={13} /></button>
+            <p className="text-2xl">{g.emoji}</p>
+            <p className="text-[11px] font-semibold truncate">{g.name}</p>
+            <p className="text-[10px] text-dim">{(g.priceCoins ?? 0) > 0 ? `${g.priceCoins} 🪙` : "Gratis"}</p>
+            <p className="text-[9px] truncate" style={{ color: "var(--accent)" }}>
+              {g.animation && g.animation !== "auto" && g.animation !== "none"
+                ? GIFT_ANIMATIONS.find((a) => a.id === g.animation)?.name ?? ""
+                : g.animation === "none" ? "sin animación" : "IA · " + autoAnimFor(g.priceCoins ?? 0)}
+            </p>
+          </div>
+        ))}
+        {items.length === 0 && <p className="text-sm text-dim text-center py-6 col-span-3">Aún no hay stickers. Toca “Agregar sticker”.</p>}
+      </div>
+
+      {formOpen && <StickerForm onClose={() => setFormOpen(false)} toast={toast} />}
+    </div>
+  );
+}
+
+// Formulario "Agregar sticker": tipo, valor, gratis/de pago y animación IA
+function StickerForm({ onClose, toast }: { onClose: () => void; toast: (m: string) => void }) {
+  const [emoji, setEmoji] = useState("🎁");
+  const [name, setName] = useState("");
+  const [price, setPrice] = useState(3);
+  const [free, setFree] = useState(false);
+  const [anim, setAnim] = useState("auto");
+  const [color, setColor] = useState("#f59e0b");
+  const [saving, setSaving] = useState(false);
+  // Clave para reiniciar la vista previa al cambiar de animación
+  const [previewKey, setPreviewKey] = useState(0);
+  useEffect(() => { setPreviewKey((k) => k + 1); }, [anim, emoji, color, free]);
+
+  const finalPrice = free ? 0 : Math.max(0, Math.round(price || 0));
+  const animName = GIFT_ANIMATIONS.find((a) => a.id === anim)?.name ?? "Auto";
+
+  const save = async () => {
+    if (!name.trim()) { toast("Ponle el tipo de sticker (su nombre)"); return; }
+    setSaving(true);
+    try {
+      await adminSetGift({
+        name: name.trim(), emoji: emoji || "🎁", priceCoins: finalPrice, active: true,
+        free, animation: anim, color,
+      });
+      toast("Sticker agregado al catálogo de regalos");
+      onClose();
+    } catch {
+      toast("No se pudo crear (verifica que tu correo esté en ADMIN_EMAILS y publicado en Firebase)");
+    }
+    setSaving(false);
+  };
+
+  return (
+    <div className="fixed inset-0 z-[120] bg-black/60 grid place-items-end sm:place-items-center" onClick={onClose}>
+      <div className="w-full sm:max-w-[440px] max-h-[88vh] overflow-y-auto bg-[var(--bg)] rounded-t-3xl sm:rounded-3xl border border-line" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center gap-3 px-4 py-3 border-b border-line sticky top-0 bg-[var(--bg)] z-10">
+          <span className="w-9 h-9 rounded-2xl grad grid place-items-center text-white"><Icon name="plus" size={18} /></span>
+          <div className="flex-1">
+            <p className="font-bold text-sm">Agregar sticker</p>
+            <p className="text-[11px] text-dim">Escribe el tipo y el valor; la IA crea su animación</p>
+          </div>
+          <button onClick={onClose} className="p-2 rounded-full hover:bg-white/10"><Icon name="x" size={18} /></button>
+        </div>
+
+        <div className="p-4 space-y-4">
+          {/* Vista previa en vivo */}
+          <div className="relative h-[180px] rounded-3xl border border-line overflow-hidden bg-black">
+            <div className="absolute inset-0" style={{ background: `radial-gradient(circle at 50% 40%, ${color}33, #000 70%)` }} />
+            <GiftFx key={previewKey} boxed durationMs={4200}
+              event={{ giftName: name || "Sticker", emoji, coins: finalPrice, animation: anim, color, fromName: "Vista previa" }} />
+          </div>
+
+          {/* Emoji + tipo */}
+          <div className="flex gap-2 items-start">
+            <input value={emoji} onChange={(e) => setEmoji(e.target.value.slice(0, 4))}
+              className="w-16 bg-white/5 border border-line rounded-2xl px-2 py-3 text-center text-2xl outline-none" />
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Tipo de sticker (ej. Globo rojo)"
+              className="flex-1 bg-white/5 border border-line rounded-2xl px-4 py-3 text-sm outline-none focus:border-[var(--accent)]" />
+          </div>
+          <div className="flex gap-1.5 flex-wrap">
+            {EMOJI_PICKS.map((e) => (
+              <button key={e} onClick={() => setEmoji(e)}
+                className={`w-9 h-9 rounded-xl text-xl grid place-items-center border transition ${emoji === e ? "grad border-transparent" : "border-line bg-white/5"}`}>{e}</button>
+            ))}
+          </div>
+
+          {/* Valor */}
+          <div className="rounded-3xl border border-line bg-surface p-4 space-y-2">
+            <p className="font-bold text-sm">Valor</p>
+            <button onClick={() => setFree((v) => !v)}
+              className={`w-full flex items-center justify-between rounded-2xl px-4 py-3 text-sm font-bold transition ${free ? "grad text-white" : "bg-white/5 border border-line text-dim"}`}>
+              <span>Sticker gratis para los usuarios</span>
+              <span className={`w-6 h-6 rounded-full grid place-items-center ${free ? "bg-white text-emerald-500" : "bg-white/15"}`}>{free ? "✓" : ""}</span>
+            </button>
+            {!free && (
+              <div className="flex items-center gap-2">
+                <input value={price} onChange={(e) => setPrice(Number(e.target.value) || 0)} type="number" min={0} max={100000}
+                  className="w-24 bg-white/5 border border-line rounded-2xl px-3 py-3 text-sm text-center outline-none" />
+                <p className="text-[12px] text-dim">Gold Coins · <b className="text-ink">= ${(finalPrice / 100).toFixed(2)} USD</b></p>
+              </div>
+            )}
+            {free && <p className="text-[11px] text-dim">Los usuarios lo envían sin gastar coins (no genera ganancias).</p>}
+          </div>
+
+          {/* Animación */}
+          <div className="rounded-3xl border border-line bg-surface p-4 space-y-2">
+            <p className="font-bold text-sm">Animación en el directo</p>
+            <select value={anim} onChange={(e) => setAnim(e.target.value)}
+              className="w-full bg-white/5 border border-line rounded-2xl px-4 py-3 text-sm outline-none">
+              {GIFT_ANIMATIONS.map((a) => (
+                <option key={a.id} value={a.id}>{a.name}</option>
+              ))}
+            </select>
+            {anim === "auto" && (
+              <p className="text-[11px] text-dim">La IA de Hey U! elegirá: <b className="text-ink">{autoAnimFor(finalPrice)}</b> para {finalPrice} 🪙 (más caro = más espectacular).</p>
+            )}
+            <div className="flex gap-1.5 flex-wrap pt-1">
+              {COLOR_PICKS.map((c) => (
+                <button key={c} onClick={() => setColor(c)}
+                  className={`w-8 h-8 rounded-full border-2 transition ${color === c ? "border-white scale-110" : "border-transparent"}`} style={{ background: c }} aria-label={c} />
+              ))}
+            </div>
+          </div>
+
+          <button onClick={() => void save()} disabled={saving}
+            className="grad w-full text-white font-extrabold rounded-2xl py-3.5 text-sm disabled:opacity-60">
+            {saving ? "Guardando…" : `Guardar sticker · ${animName}`}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============ Música ============
+function Musica({ toast }: { toast: (m: string) => void }) {
+  const [list, setList] = useState<MusicTrack[]>([]);
+  const [title, setTitle] = useState("");
+  const [artist, setArtist] = useState("");
+  const [url, setUrl] = useState("");
+  useEffect(() => subscribeMusic(setList), []);
+  const add = async () => {
+    if (!title.trim() || !url.trim()) { toast("Falta el título o el enlace del audio"); return; }
+    try {
+      await adminAddMusic({ title: title.trim(), artist: artist.trim() || "Biblioteca libre", url: url.trim(), free: true });
+      setTitle(""); setArtist(""); setUrl("");
+      toast("Música agregada a la biblioteca libre");
+    } catch { toast("No se pudo agregar (verifica tu correo como admin)"); }
+  };
+  return (
+    <div className="space-y-3">
+      <p className="text-[11px] text-dim px-1">Pega enlaces de audio MP3 con licencia libre (o sube los tuyos como dueño). Se usan en el editor de video.</p>
+      <div className="rounded-3xl border border-line bg-surface p-4 space-y-2">
+        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Título de la canción" className="w-full bg-white/5 border border-line rounded-2xl px-4 py-3 text-sm outline-none" />
+        <input value={artist} onChange={(e) => setArtist(e.target.value)} placeholder="Artista" className="w-full bg-white/5 border border-line rounded-2xl px-4 py-3 text-sm outline-none" />
+        <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="Enlace del archivo de audio (https://...mp3)" className="w-full bg-white/5 border border-line rounded-2xl px-4 py-3 text-sm outline-none" />
+        <button onClick={add} className="grad w-full text-white font-bold rounded-2xl py-3 text-sm">Agregar a la biblioteca</button>
+      </div>
+      {list.map((m) => (
+        <div key={m.id} className="rounded-3xl border border-line bg-surface p-4 flex items-center gap-3">
+          <span className="w-9 h-9 rounded-full grad grid place-items-center text-white shrink-0"><Icon name="play" size={16} /></span>
+          <div className="flex-1 min-w-0">
+            <p className="font-semibold text-sm truncate">{m.title}</p>
+            <p className="text-[11px] text-dim truncate">{m.artist}{m.free ? " · libre" : ""}</p>
+          </div>
+          <button onClick={async () => { try { await adminDeleteMusic(m.id); } catch { toast("No se pudo borrar"); } }}
+            className="text-xs font-bold px-3 py-2 rounded-full bg-rose-500/15 text-rose-400 shrink-0">Borrar</button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ============ Publicidad ============
+function Publicidad({ toast }: { toast: (m: string) => void }) {
+  const [list, setList] = useState<AdDoc[]>([]);
+  const [brand, setBrand] = useState("");
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  const [cta, setCta] = useState("Ver más");
+  const [url, setUrl] = useState("");
+  useEffect(() => subscribeAds(setList), []);
+  const add = async () => {
+    if (!brand.trim() || !title.trim()) { toast("Falta la marca o el título"); return; }
+    try {
+      await adminSetAd({ brand: brand.trim(), title: title.trim(), body: body.trim(), cta: cta.trim() || "Ver más", url: url.trim(), active: true, color: "#f97316" });
+      setBrand(""); setTitle(""); setBody(""); setCta("Ver más"); setUrl("");
+      toast("Anuncio creado (aparece en Blynk)");
+    } catch { toast("No se pudo crear (verifica tu correo como admin)"); }
+  };
+  return (
+    <div className="space-y-3">
+      <p className="text-[11px] text-dim px-1">Los anuncios activos aparecen marcados como "Publicidad" en el Blynk de todos los usuarios.</p>
+      <div className="rounded-3xl border border-line bg-surface p-4 space-y-2">
+        <div className="flex gap-2">
+          <input value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="Marca" className="w-1/3 bg-white/5 border border-line rounded-2xl px-4 py-3 text-sm outline-none" />
+          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Título del anuncio" className="flex-1 bg-white/5 border border-line rounded-2xl px-4 py-3 text-sm outline-none" />
+        </div>
+        <input value={body} onChange={(e) => setBody(e.target.value)} placeholder="Descripción corta" className="w-full bg-white/5 border border-line rounded-2xl px-4 py-3 text-sm outline-none" />
+        <div className="flex gap-2">
+          <input value={cta} onChange={(e) => setCta(e.target.value)} placeholder="Botón" className="w-1/3 bg-white/5 border border-line rounded-2xl px-4 py-3 text-sm outline-none" />
+          <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="Enlace (opcional)" className="flex-1 bg-white/5 border border-line rounded-2xl px-4 py-3 text-sm outline-none" />
+        </div>
+        <button onClick={add} className="grad w-full text-white font-bold rounded-2xl py-3 text-sm">Crear anuncio</button>
+      </div>
+      {list.map((a) => (
+        <div key={a.id} className="rounded-3xl border border-line bg-surface p-4">
+          <div className="flex items-center gap-2">
+            <p className="font-bold text-sm flex-1 truncate">{a.brand} — {a.title}</p>
+            <button onClick={() => adminSetAd({ ...a, active: !a.active }).catch(() => toast("No se pudo actualizar"))}
+              className={`text-[11px] font-bold px-2.5 py-1.5 rounded-full ${a.active ? "bg-emerald-500/15 text-emerald-400" : "bg-white/10 text-dim"}`}>
+              {a.active ? "Activo" : "Pausado"}
+            </button>
+            <button onClick={async () => { try { await adminDeleteAd(a.id); } catch { toast("No se pudo borrar"); } }}
+              className="text-xs font-bold px-2.5 py-1.5 rounded-full bg-rose-500/15 text-rose-400">Borrar</button>
+          </div>
+          {a.body && <p className="text-[12px] text-dim mt-1">{a.body}</p>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ============ Retiros ============
+function Retiros({ toast }: { toast: (m: string) => void }) {
+  const [list, setList] = useState<WithdrawalDoc[]>([]);
+  useEffect(() => subscribeWithdrawals(setList), []);
+  const pend = list.filter((w) => w.status === "pendiente");
+  return (
+    <div className="space-y-3">
+      <p className="text-[11px] text-dim px-1">Cuando aceptas un retiro, transfieres ese dinero desde la cuenta de Hey U! a la cuenta personal del creador y lo marcas como "Pagado".</p>
+      {pend.length === 0 && <p className="text-sm text-dim text-center py-6">Sin solicitudes pendientes</p>}
+      {list.map((w) => (
+        <div key={w.id} className="rounded-3xl border border-line bg-surface p-4">
+          <div className="flex items-center gap-2">
+            <p className="font-bold text-sm flex-1">{w.name || w.uid} — {w.usd} USD ({w.coins} 🪙)</p>
+            <span className={`text-[10px] font-bold px-2 py-1 rounded-full ${w.status === "pendiente" ? "bg-amber-500/15 text-amber-400" : w.status === "pagado" ? "bg-emerald-500/15 text-emerald-400" : "bg-rose-500/15 text-rose-400"}`}>
+              {w.status}
+            </span>
+          </div>
+          {w.status === "pendiente" && (
+            <div className="flex gap-2 mt-3">
+              <button onClick={async () => { try { await adminProcessWithdrawal(w.id, w.uid, "pagado"); toast("Marcado como pagado"); } catch { toast("No se pudo actualizar"); } }}
+                className="flex-1 grad text-white font-bold rounded-2xl py-2.5 text-xs">Marcar pagado</button>
+              <button onClick={async () => { try { await adminProcessWithdrawal(w.id, w.uid, "rechazado"); toast("Rechazado y coins devueltos"); } catch { toast("No se pudo actualizar"); } }}
+                className="flex-1 bg-rose-500/15 text-rose-400 font-bold rounded-2xl py-2.5 text-xs">Rechazar y devolver</button>
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ============ Borradores IA ============
+function Borradores({ toast }: { toast: (m: string) => void }) {
+  const [list, setList] = useState<StickerDraft[]>([]);
+  useEffect(() => subscribeStickerDrafts(setList), []);
+  const pend = list.filter((d) => d.status === "pendiente");
+  return (
+    <div className="space-y-3">
+      <p className="text-[11px] text-dim px-1">Los creadores con nivel 25 de donador proponen stickers con IA. Apruébalos para añadirlos al catálogo de regalos o recházalos.</p>
+      {pend.length === 0 && <p className="text-sm text-dim text-center py-6">Sin borradores pendientes</p>}
+      {list.map((d) => (
+        <div key={d.id} className="rounded-3xl border border-line bg-surface p-4">
+          <div className="flex items-center gap-3">
+            <span className="w-12 h-12 rounded-2xl grid place-items-center text-2xl" style={{ background: d.color || "#8b5cf6" }}>{d.emoji}</span>
+            <div className="flex-1 min-w-0">
+              <p className="font-bold text-sm truncate">{d.name}</p>
+              <p className="text-[11px] text-dim truncate">{d.priceCoins} 🪙 · "{d.prompt}"</p>
+            </div>
+            {d.status !== "pendiente" && <span className="text-[10px] font-bold px-2 py-1 rounded-full bg-white/10 text-dim">{d.status}</span>}
+          </div>
+          {d.status === "pendiente" && (
+            <div className="flex gap-2 mt-3">
+              <button onClick={async () => { try { await adminSetGift({ name: d.name, emoji: d.emoji, priceCoins: d.priceCoins, active: true }); await adminSetDraftStatus(d.id, "aprobado"); toast("Sticker publicado en el catálogo"); } catch { toast("No se pudo aprobar"); } }}
+                className="flex-1 grad text-white font-bold rounded-2xl py-2.5 text-xs">Aprobar y publicar</button>
+              <button onClick={async () => { try { await adminSetDraftStatus(d.id, "rechazado"); toast("Rechazado"); } catch { toast("No se pudo actualizar"); } }}
+                className="flex-1 bg-rose-500/15 text-rose-400 font-bold rounded-2xl py-2.5 text-xs">Rechazar</button>
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
