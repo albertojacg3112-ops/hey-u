@@ -1,6 +1,6 @@
 // Service Worker de Hey U!: cache para uso offline e instalación estable
-// v14: Gente cerca (Descubrir) y regalos en publicaciones · © Grupo Gold Life Int.
-const CACHE = "heyu-v14";
+// v15: cierre fácil del menú Crear (botón ‹, tecla Escape y botón atrás del teléfono) · © Grupo Gold Life Int.
+const CACHE = "heyu-v15";
 const CORE = ["/", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/logo-full.png", "/icons/bubble-azul.png"];
 
 self.addEventListener("message", (e) => {
