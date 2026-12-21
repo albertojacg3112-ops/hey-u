@@ -1,0 +1,16 @@
+# Hey U! — archivos que nunca deben subirse a GitHub
+node_modules/
+.next/
+out/
+build/
+.env
+.env.local
+.env*.local
+*.log
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+pubsub-debug.log
+.DS_Store
+Thumbs.db
+tsconfig.tsbuildinfo
