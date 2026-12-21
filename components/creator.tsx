@@ -39,6 +39,25 @@ export function PlusSheet({ onClose }: { onClose: () => void }) {
   const [orexOpen, setOrexOpen] = useState(false);
   const [flintOpen, setFlintOpen] = useState(false);
 
+  // CIERRE FÁCIL del menú "+": además de tocar la zona oscura,
+  // ahora funcionan el botón "‹", la tecla Escape y el botón "atrás" del teléfono.
+  useEffect(() => {
+    let closedByPop = false;
+    try { window.history.pushState({ heyuPlus: Date.now() }, ""); } catch {}
+    const onPop = () => { closedByPop = true; onClose(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("popstate", onPop);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      window.removeEventListener("keydown", onKey);
+      if (!closedByPop) {
+        try { if ((window.history.state as { heyuPlus?: number })?.heyuPlus) window.history.back(); } catch {}
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const goFeedCompose = () => {
     setTab("feed");
     onClose();
@@ -48,7 +67,11 @@ export function PlusSheet({ onClose }: { onClose: () => void }) {
   return (
     <div className="fixed inset-0 z-[120] flex flex-col justify-end bg-black/60" onClick={onClose}>
       <div className="bg-[var(--bg)] border-t border-line rounded-t-[32px] p-5 pb-[max(env(safe-area-inset-bottom),20px)] max-w-[560px] w-full mx-auto max-h-[88dvh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
-        <div className="w-10 h-1 rounded-full bg-white/15 mx-auto mb-4" />
+        <div className="flex items-center justify-between mb-3">
+          <button onClick={onClose} className="p-2 -ml-2 rounded-full hover:bg-white/10" aria-label="Cerrar"><Icon name="left" size={20} /></button>
+          <span className="w-10 h-1 rounded-full bg-white/15" />
+          <span className="w-9" aria-hidden="true" />
+        </div>
         <p className="font-extrabold text-lg text-center mb-1">Crear</p>
         <p className="text-[11px] text-dim text-center mb-4">¿Qué vas a publicar hoy?</p>
 
