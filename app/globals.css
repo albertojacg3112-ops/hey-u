@@ -1,0 +1,251 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface2: var(--surface2);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-dim: var(--dim);
+  --font-sans: var(--font-geist-sans);
+}
+
+:root {
+  --bg: #0b0b16;
+  --surface: #14142a;
+  --surface2: #1d1d3a;
+  --line: rgba(255, 255, 255, 0.09);
+  --ink: #f4f4fb;
+  --dim: #9d9db6;
+  --accent: #8b5cf6;
+  --accent2: #ec4899;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.glass {
+  background: color-mix(in srgb, var(--bg) 74%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+.grad {
+  background-image: linear-gradient(135deg, var(--accent), var(--accent2) 65%, #22d3ee);
+}
+
+.chat-dots {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+@keyframes pulse-ring {
+  0% {
+    transform: scale(0.5);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(2.4);
+    opacity: 0;
+  }
+}
+.pulse-ring {
+  animation: pulse-ring 1.6s ease-out infinite;
+}
+
+@keyframes storybar {
+  from {
+    width: 0;
+  }
+  to {
+    width: 100%;
+  }
+}
+
+@keyframes floaty {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-8px);
+  }
+}
+.floaty {
+  animation: floaty 3.2s ease-in-out infinite;
+}
+
+@keyframes fadeup {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.fadeup {
+  animation: fadeup 0.25s ease both;
+}
+
+@keyframes sheetup {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: none;
+  }
+}
+.sheetup {
+  animation: sheetup 0.3s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes popin {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.popin {
+  animation: popin 0.2s ease both;
+}
+
+@keyframes blobmove {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1);
+  }
+  33% {
+    transform: translate(40px, -30px) scale(1.12);
+  }
+  66% {
+    transform: translate(-30px, 24px) scale(0.94);
+  }
+}
+.blob {
+  animation: blobmove 14s ease-in-out infinite;
+}
+
+@keyframes typingdot {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.45;
+  }
+  30% {
+    transform: translateY(-5px);
+    opacity: 1;
+  }
+}
+.typing-dot {
+  animation: typingdot 1.05s ease-in-out infinite;
+}
+
+@keyframes heartburst {
+  0% {
+    transform: translate(0, 0) scale(0.3) rotate(0deg);
+    opacity: 1;
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(var(--dx), var(--dy)) scale(1.25) rotate(var(--rot));
+    opacity: 0;
+  }
+}
+.heart-burst {
+  animation: heartburst 1.3s cubic-bezier(0.16, 0.8, 0.3, 1) forwards;
+}
+
+@keyframes matchpop {
+  0% {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+  55% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+.match-pop {
+  animation: matchpop 0.5s cubic-bezier(0.2, 1.4, 0.4, 1) both;
+}
+
+@keyframes splashout {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+.splash-out {
+  animation: splashout 0.45s ease 0.05s both;
+}
+
+@keyframes splashbar {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(240%);
+  }
+}
+.splash-bar {
+  animation: splashbar 1.15s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@keyframes logo-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.72);
+  }
+  70% {
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.logo-in {
+  animation: logo-in 0.7s cubic-bezier(0.2, 1.2, 0.4, 1) both;
+}
+
+audio {
+  filter: invert(0.92) hue-rotate(180deg) saturate(0.8);
+  border-radius: 8px;
+}
