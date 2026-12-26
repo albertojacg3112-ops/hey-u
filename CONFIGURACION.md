@@ -89,25 +89,6 @@ Niveles y comisión (archivo `components/commerce.ts`, ajústalos ahí):
 3. El `manifest.json` y el service worker (`public/sw.js`) ya están listos para
    instalar la PWA en Android/iOS.
 
-### 3.0 Variables de entorno en Vercel (claves de la empresa)
-
-Todas las claves se ponen en **Vercel → tu proyecto → Settings →
-Environment Variables** y luego **Redeploy**. NUNCA se escriben en el código
-ni se suben a GitHub (el archivo `.env.local` es solo para pruebas en tu
-computadora y está bloqueado por `.gitignore`).
-
-| Variable | Para qué sirve | Obligatoria? |
-|---|---|---|
-| `GROQ_API_KEY` | Job, la IA oficial (respuestas reales, rápidas y estables) | Recomendada |
-| `STRIPE_SECRET_KEY` | Pagos con tarjeta de Gold Coins (Monedero) | Cuando actives pagos |
-
-**Activar la IA de Job (Groq):**
-1. Entra a console.groq.com → API Keys → crea tu clave (empieza con `gsk_`).
-2. En Vercel: Settings → Environment Variables → agrega `GROQ_API_KEY` con el
-   valor de la clave → Save → **Redeploy**.
-3. Listo: Job responde con IA real. Si algún día falla o no hay clave, Job
-   usa el servicio gratuito de respaldo y sus consejos internos: nunca se cae.
-
 ### 3.1 Instalar la app en tu celular
 
 - **Android (Chrome):** abre https://hey-u-wine.vercel.app → menú ⋮ (arriba a la derecha) → **Instalar aplicación** / **Añadir a pantalla de inicio** → confirma. El ícono de Hey U! queda en tu pantalla.

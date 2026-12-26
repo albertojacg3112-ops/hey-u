@@ -25,7 +25,7 @@ service cloud.firestore {
     function ownProfileKeys() {
       return ['uid', 'name', 'handle', 'grad', 'inviteCode', 'email', 'phone', 'bio', 'photo',
               'createdAt', 'lastSeen', 'updatedAt', 'discoverOn',
-              'goldCoins', 'goldCoinsGifted', 'ravenFreeUsed',
+              'goldCoins', 'goldCoinsGifted', 'ravenFreeUsed', 'shaamFreeUsed',
               'giftsSentCoins', 'giftsReceivedCoins', 'platformShareCoins', 'salesCount'];
     }
 
@@ -45,7 +45,7 @@ service cloud.firestore {
             && (request.resource.data.get('role', resource.data.get('role', 'x')) == resource.data.get('role', 'x')
                 || request.auth.token.email == 'heyu.redsocial@gmail.com')
             || (isAdmin()
-                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['salesCount', 'updatedAt', 'role', 'goldCoins', 'goldCoinsGifted', 'giftsReceivedCoins', 'giftsSentCoins'])));
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['salesCount', 'updatedAt', 'role', 'goldCoins', 'goldCoinsGifted', 'giftsReceivedCoins', 'giftsSentCoins', 'banned', 'shaamAccess', 'shaamFreeUsed'])));
       allow delete: if signedIn() && request.auth.uid == userId;
 
       // Lista de amigos: el dueño la administra; otros solo pueden
@@ -96,6 +96,7 @@ service cloud.firestore {
 
     // Publicaciones del feed: todos leen; el autor edita/borra;
     // los likes y el contador de comentarios puede actualizarlos cualquier usuario.
+    // El ADMINISTRADOR puede borrar publicaciones que rompan las normas.
     match /posts/{postId} {
       allow read: if signedIn();
       allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
@@ -103,7 +104,8 @@ service cloud.firestore {
         && (resource.data.uid == request.auth.uid
             || request.resource.data.diff(resource.data).affectedKeys()
                  .hasOnly(["likes", "commentsCount"]));
-      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+      allow delete: if signedIn()
+        && (resource.data.uid == request.auth.uid || isAdmin());
 
       match /comments/{commentId} {
         allow read: if signedIn();
@@ -420,6 +422,27 @@ service cloud.firestore {
             || (resource.data.toUid == request.auth.uid
                 && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mutual', 'updatedAt'])));
       allow delete: if signedIn() && resource.data.fromUid == request.auth.uid;
+    }
+
+    // ============ SHAAMVIEW · historias y animes con IA ============
+    // La biblioteca de historias: todos los usuarios pueden leerlas
+    // (para futuras galerías); cada creador edita y borra las SUYAS
+    // y el administrador puede moderar cualquiera.
+    match /shaamStories/{storyId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.chapters.size() <= 30
+        && request.resource.data.characters.size() <= 4;
+      allow update, delete: if signedIn()
+        && (resource.data.uid == request.auth.uid || isAdmin());
+    }
+
+    // Configuración global de la app (ShaamView activa/privada,
+    // lista de usuarios bloqueados): todos la leen; solo el admin la escribe.
+    match /config/{docId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
     }
 
     // ============ CINE · SALAS PARA VER VIDEOS EN GRUPO ============
