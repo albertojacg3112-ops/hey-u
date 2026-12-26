@@ -251,6 +251,7 @@ export async function ensureUserDoc(profile: {
     data.goldCoins = 0;                // monedas COMPRADAS con dinero (empieza en 0)
     data.goldCoinsGifted = 100;        // monedas REGALADAS por la app (bienvenida, no retirables)
     data.ravenFreeUsed = 0;            // imágenes de Flux Studio gratis usadas
+    data.shaamFreeUsed = 0;            // creaciones de ShaamView gratis usadas (3 de bienvenida)
     data.giftsSentCoins = 0;
     data.giftsReceivedCoins = 0;
     await setDoc(ref, data);
@@ -1522,6 +1523,8 @@ export interface MyGoldInfo {
   giftsSentCoins: number;   // total regalado (nivel de donador)
   giftsReceivedCoins: number; // ganancias retirables (solo de regalos pagados con monedas compradas)
   role?: string;
+  banned?: boolean;         // cuenta suspendida por el administrador
+  shaamAccess?: boolean;    // acceso VIP a ShaamView (uso sin límite ni pago)
 }
 export interface WithdrawalDoc {
   id: ID; uid: ID; name?: string; usd: number; coins: number;
@@ -1537,6 +1540,8 @@ export interface AdminUserRow {
   uid: ID; name?: string; email?: string; phone?: string; role?: string;
   goldCoins?: number; goldCoinsGifted?: number; giftsReceivedCoins?: number; giftsSentCoins?: number;
   platformShareCoins?: number;
+  banned?: boolean;
+  shaamAccess?: boolean;
   createdAt?: number; lastSeen?: number;
 }
 
@@ -1556,6 +1561,8 @@ export function subscribeMyProfile(uid: ID, cb: (g: MyGoldInfo) => void): () => 
         giftsSentCoins: d.giftsSentCoins ?? 0,
         giftsReceivedCoins: d.giftsReceivedCoins ?? 0,
         role: d.role,
+        banned: !!d.banned,
+        shaamAccess: !!d.shaamAccess,
       });
     }, () => retry())
   );
@@ -2061,6 +2068,7 @@ export function subscribeAllUsers(cb: (rows: AdminUserRow[]) => void): () => voi
         goldCoins: v.goldCoins ?? 0, goldCoinsGifted: v.goldCoinsGifted ?? 0,
         giftsReceivedCoins: v.giftsReceivedCoins ?? 0,
         giftsSentCoins: v.giftsSentCoins ?? 0, platformShareCoins: v.platformShareCoins ?? 0,
+        banned: !!v.banned, shaamAccess: !!v.shaamAccess,
         createdAt: tsMillis(v.createdAt), lastSeen: tsMillis(v.lastSeen),
       };
     }).sort((a: any, b: any) => (b.createdAt || 0) - (a.createdAt || 0));
@@ -2436,4 +2444,203 @@ export function subscribeCineVoice(roomId: ID, cb: (slots: CineVoiceSlots) => vo
     snap.docs.forEach((d) => { slots[d.id] = d.data(); });
     cb(slots);
   }, () => cb({}));
+}
+
+// ============================================================
+// SHAAMVIEW · estudio de animes, historias y mangas con IA
+// El usuario describe su idea (voz o texto), Job crea la "biblia"
+// de la historia (título, personajes, poderes, mundo) y genera las
+// viñetas del capítulo. Cada historia queda guardada y se puede
+// CONTINUAR ("continuamos con la historia X") porque toda la
+// memoria vive en Firestore.
+// Economy: 3 creaciones gratis de bienvenida; después cuestan
+// SHAM_COST_COINS Gold Coins por capítulo (o acceso VIP del admin).
+// ============================================================
+export const SHAM_FREE_USES = 3;      // primeras creaciones gratis
+export const SHAM_COST_COINS = 50;    // después cada capítulo cuesta 50 Gold Coins
+
+export interface ShamCharacter { name: string; role?: string; appearance: string; powers?: string }
+export interface ShamPanel { img: string; narration: string }
+export interface ShamChapter { number: number; title: string; hook?: string; createdAt?: number; panels: ShamPanel[] }
+export interface ShamStory {
+  id: ID; uid: ID; name?: string; grad?: [string, string];
+  title: string; genre?: string; world?: string; styleNote?: string; kids?: boolean;
+  characters: ShamCharacter[]; chapters: ShamChapter[];
+  cover?: string; chaptersCount?: number; seed?: number;
+  createdAt?: number; updatedAt?: number;
+}
+
+// Configuración global de la sección (la controla el administrador):
+// enabled = sección visible; openToAll = cualquiera la usa (si false,
+// solo usuarios con acceso VIP concedido por el admin).
+export interface ShaamConfig { enabled: boolean; openToAll: boolean }
+export function subscribeShaamConfig(cb: (c: ShaamConfig) => void): () => void {
+  const f = fb(); if (!f) { cb({ enabled: true, openToAll: true }); return () => {}; }
+  return onSnapshot(doc(f.db, "config", "shaamview"),
+    (snap) => {
+      const d: any = snap.data() || {};
+      cb({ enabled: d.enabled !== false, openToAll: d.openToAll !== false });
+    },
+    () => cb({ enabled: true, openToAll: true }));
+}
+
+export async function adminSetShaamConfig(patch: Partial<ShaamConfig>): Promise<void> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  await setDoc(doc(f.db, "config", "shaamview"), { ...patch, updatedAt: serverTimestamp() }, { merge: true });
+}
+
+// Cuántas creaciones gratis lleva usadas este usuario
+export function subscribeShaamState(myUid: ID, cb: (freeUsed: number) => void): () => void {
+  const f = fb(); if (!f) { cb(0); return () => {}; }
+  return onSnapshot(doc(f.db, "users", myUid), (snap) => cb((snap.data() as any)?.shaamFreeUsed ?? 0), () => cb(0));
+}
+
+// Cobra un uso de ShaamView: las 3 primeras son gratis; después cobra
+// 50 coins (primero salen las REGALADAS y luego las COMPRADAS).
+export async function chargeShaamUse(myUid: ID): Promise<{ kind: "free" | "paid"; giftedUsed: number; purchasedUsed: number }> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  const snap = await getDoc(doc(f.db, "users", myUid));
+  const freeUsed = (snap.data() as any)?.shaamFreeUsed ?? 0;
+  if (freeUsed < SHAM_FREE_USES) {
+    await updateDoc(doc(f.db, "users", myUid), { shaamFreeUsed: increment(1) });
+    return { kind: "free", giftedUsed: 0, purchasedUsed: 0 };
+  }
+  const res = await spendCoinsCloud(myUid, SHAM_COST_COINS);
+  return { kind: "paid", ...res };
+}
+
+// Si la IA falla después de cobrar, se devuelve todo al usuario
+export async function refundShaamUse(myUid: ID, charge: { kind: "free" | "paid"; giftedUsed: number; purchasedUsed: number }): Promise<void> {
+  const f = fb(); if (!f) return;
+  try {
+    if (charge.kind === "free") {
+      await updateDoc(doc(f.db, "users", myUid), { shaamFreeUsed: increment(-1) });
+    } else {
+      await updateDoc(doc(f.db, "users", myUid), {
+        goldCoinsGifted: increment(charge.giftedUsed || 0),
+        goldCoins: increment(charge.purchasedUsed || 0),
+      });
+    }
+  } catch { /* mejor esfuerzo */ }
+}
+
+// Biblioteca de historias propias (en tiempo real)
+export function subscribeMyStories(uid: ID, cb: (list: ShamStory[]) => void): () => void {
+  const f = fb(); if (!f) { cb([]); return () => {}; }
+  return resilientSubscribe((retry) => onSnapshot(
+    query(collection(f.db, "shaamStories"), where("uid", "==", uid), limit(60)),
+    (snap) => {
+      const rows = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as ShamStory));
+      rows.sort((a, b) => (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0));
+      cb(rows);
+    },
+    () => retry(),
+  ));
+}
+
+// Guarda la historia recién creada (capítulo 1 incluido)
+export async function saveShaamStory(myUid: ID, name: string, grad: [string, string], story: {
+  title: string; genre?: string; world?: string; styleNote?: string; kids?: boolean;
+  characters: ShamCharacter[]; chapter: { number: number; title: string; hook?: string; panels: ShamPanel[] };
+  cover?: string; seed?: number;
+}): Promise<ID> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  const now = Date.now();
+  const ref = await addDoc(collection(f.db, "shaamStories"), {
+    uid: myUid, name, grad,
+    title: story.title.slice(0, 90),
+    genre: (story.genre || "").slice(0, 60),
+    world: (story.world || "").slice(0, 400),
+    styleNote: (story.styleNote || "").slice(0, 160),
+    kids: !!story.kids,
+    characters: story.characters.slice(0, 4),
+    chapters: [{ ...story.chapter, createdAt: now }],
+    cover: story.cover || story.chapter.panels[0]?.img || "",
+    chaptersCount: 1,
+    seed: story.seed ?? 0,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  return ref.id;
+}
+
+// Añade un capítulo nuevo a una historia existente (continuar)
+export async function appendShaamChapter(storyId: ID, chapter: { number: number; title: string; hook?: string; panels: ShamPanel[] }): Promise<void> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  await updateDoc(doc(f.db, "shaamStories", storyId), {
+    chapters: arrayUnion({ ...chapter, createdAt: Date.now() }),
+    chaptersCount: increment(1),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function deleteShaamStory(storyId: ID): Promise<void> {
+  const f = fb(); if (!f) return;
+  await deleteDoc(doc(f.db, "shaamStories", storyId));
+}
+
+// ============ SHAAMVIEW · administración ============
+// Estadísticas: total de historias, capítulos y modo infantil
+export async function shaamStatsAdmin(): Promise<{ stories: number; chapters: number; kids: number }> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  try {
+    const snap = await getDocs(query(collection(f.db, "shaamStories"), limit(300)));
+    let chapters = 0, kids = 0;
+    snap.docs.forEach((d) => {
+      const v: any = d.data();
+      chapters += v.chaptersCount ?? (Array.isArray(v.chapters) ? v.chapters.length : 0);
+      if (v.kids) kids += 1;
+    });
+    return { stories: snap.size, chapters, kids };
+  } catch {
+    return { stories: 0, chapters: 0, kids: 0 };
+  }
+}
+
+// Da o quita el acceso VIP a ShaamView de un usuario (uso sin pagar)
+export async function adminSetShaamAccess(uid: ID, granted: boolean): Promise<void> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  await updateDoc(doc(f.db, "users", uid), { shaamAccess: granted, updatedAt: serverTimestamp() });
+}
+
+// Revierte los usos gratis de ShaamView de un usuario (para pruebas)
+export async function adminResetShaamFree(uid: ID): Promise<void> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  await updateDoc(doc(f.db, "users", uid), { shaamFreeUsed: 0, updatedAt: serverTimestamp() });
+}
+
+// ============ MODERACIÓN · bloquear usuarios ============
+// Bloquear: marca la cuenta como suspendida y la añade a la lista
+// global que oculta sus publicaciones del feed de todos.
+export async function adminBanUser(uid: ID, banned: boolean): Promise<void> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  await updateDoc(doc(f.db, "users", uid), { banned, updatedAt: serverTimestamp() });
+  await setDoc(doc(f.db, "config", "banned"), {
+    uids: banned ? arrayUnion(uid) : arrayRemove(uid),
+    updatedAt: serverTimestamp(),
+  }, { merge: true });
+}
+
+// Lista global de usuarios bloqueados (la lee la app para ocultar sus posts)
+export function subscribeBannedUids(cb: (uids: ID[]) => void): () => void {
+  const f = fb(); if (!f) { cb([]); return () => {}; }
+  return onSnapshot(doc(f.db, "config", "banned"),
+    (snap) => cb(((snap.data() as any)?.uids as ID[]) || []),
+    () => cb([]));
+}
+
+// ============ MODERACIÓN · publicaciones ============
+// Últimas publicaciones de TODA la red, para revisarlas y borrar
+// las que rompan las normas de la comunidad.
+export interface AdminPostRow {
+  id: ID; uid: ID; name?: string; text?: string; media?: string;
+  mediaKind?: "image" | "video"; at?: number;
+}
+export function subscribeAllPostsAdmin(cb: (rows: AdminPostRow[]) => void): () => void {
+  const f = fb(); if (!f) { cb([]); return () => {}; }
+  return resilientSubscribe((retry) => onSnapshot(
+    query(collection(f.db, "posts"), orderBy("at", "desc"), limit(100)),
+    (snap) => cb(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as AdminPostRow))),
+    () => retry(),
+  ));
 }

@@ -25,6 +25,7 @@ const IDEAS: { icon: string; text: string }[] = [
   { icon: "🪙", text: "¿Cómo gano más Gold Coins con mis directos?" },
   { icon: "📈", text: "Consejos para conseguir más seguidores" },
   { icon: "🖼️", text: "Ideas para crear imágenes en Flux Studio" },
+  { icon: "🐺", text: "¿Cómo creo mi anime en ShaamView?" },
 ];
 
 function loadChat(): JobMsg[] {
@@ -41,7 +42,7 @@ const PERSONA =
   "Eres Job, la inteligencia artificial oficial de Hey U!, la red social de Grupo Gold Life Int. by J. Alberto Campos G. " +
   "Responde SIEMPRE en español, de forma amable, breve (máximo 120 palabras) y motivadora. " +
   "Las secciones de Hey U! son: Wyless (mensajería), Novedades (historias), Blynk (publicaciones y videos), Zyless (canales y venta en directo), " +
-  "Flux Studio (imágenes con IA), Zwish (ver películas en grupo), Orex (videos con IA), Flint (conocer gente) y el Monedero Gold Coins. " +
+  "Flux Studio (imágenes con IA), ShaamView (crear animes, historias y mangas con personajes y poderes), Zwish (ver películas en grupo), Orex (videos con IA), Flint (conocer gente) y el Monedero Gold Coins. " +
   "NUNCA menciones ni recomiendes otras aplicaciones ni marcas externas: Hey U! ya lo tiene todo dentro. " +
   "Ayudas con ideas, textos, guiones y consejos para crecer y ganar Gold Coins.";
 
@@ -53,7 +54,7 @@ async function pollinationsGet(prompt: string): Promise<string> {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 45000);
     try {
-      const r = await fetch(`https://text.pollinations.ai/${encodeURIComponent(prompt.slice(0, 1800))}?model=openai`, { signal: ctrl.signal });
+      const r = await fetch(`https://text.pollinations.ai/${encodeURIComponent(prompt.slice(0, 1800))}`, { signal: ctrl.signal });
       clearTimeout(timer);
       if (r.ok) {
         const t = (await r.text()).trim();
@@ -133,6 +134,10 @@ const TIPS: { keys: string[]; reply: string }[] = [
     reply: "Para ver películas con tus amigos: toca el botón + › «Zwish · Ver en grupo», crea tu sala con el enlace del video y comparte el código de 5 letras. Todos ven sincronizado, con chat y reacciones en vivo. 🍿",
   },
   {
+    keys: ["shaam", "anime", "manga", "historia", "lobos", "personajes", "poderes", "kidsdrama", "kids"],
+    reply: "Para crear tu propio anime o historia: toca el botón + › «ShaamView · Crea tu anime». Pide tu historia por VOZ o por texto (ej: «crea un anime de lobos») y Job crea los personajes con sus poderes y las viñetas del capítulo 1. Guarda la historia en tu biblioteca y cuando quieras di «continuamos con la historia ...» para el siguiente capítulo. Tus primeras 3 creaciones son gratis; después cuesta 50 Gold Coins por capítulo. 🐺",
+  },
+  {
     keys: ["hola", "buenas", "hey", "saludos", "quién eres", "quien eres", "eres"],
     reply: "¡Hola! Soy Job, la IA oficial de Hey U!. Puedo darte ideas para tus directos, escribir textos para Blynk, armar guiones, darte consejos para crecer y ayudarte con Gold Coins. ¿Con qué empezamos? 😊",
   },
@@ -142,7 +147,7 @@ function localJob(question: string): string {
   const q = question.toLowerCase();
   const hit = TIPS.find((t) => t.keys.some((k) => q.includes(k)));
   if (hit) return hit.reply;
-  return "Estoy aquí para ayudarte con Hey U! 🙌\n\nPuedo darte:\n• Ideas para tu próximo directo\n• Textos para publicar en Blynk\n• Guiones cortos para tus videos con Orex\n• Consejos para crecer y ganar Gold Coins\n\nPregúntame de cualquier tema y seguimos. (La IA en línea está saturada en este momento, así que te contesto con mis consejos internos).";
+  return "Estoy aquí para ayudarte con Hey U! 🙌\n\nPuedo darte:\n• Ideas para tu próximo directo\n• Textos para publicar en Blynk\n• Guiones cortos para tus videos con Orex\n• Ayuda para crear tu anime en ShaamView\n• Consejos para crecer y ganar Gold Coins\n\nPregúntame de cualquier tema y seguimos. (La IA en línea está saturada en este momento, así que te contesto con mis consejos internos).";
 }
 
 export function JobSheet({ onClose }: { onClose: () => void }) {

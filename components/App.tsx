@@ -19,7 +19,8 @@ import { fbConfigured } from "./firebase-config";
 import { AutoRepairBoundary, Watchdog, ConnectionBanner } from "./autorepair";
 import { PlusSheet } from "./creator";
 import { AdminPanel } from "./admin";
-import { GoldWallet } from "./gifts";
+import { GoldWallet, useMyGold } from "./gifts";
+import { signOutCloud } from "./cloud";
 
 export default function App() {
   return (
@@ -50,6 +51,7 @@ function Shell() {
   const [plusOpen, setPlusOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [walletOpen, setWalletOpen] = useState(false);
+  const gold = useMyGold();
 
   // Registrar service worker
   useEffect(() => {
@@ -176,6 +178,7 @@ function Shell() {
       </main>
 
       {/* Paneles superpuestos */}
+      {gold?.banned && <BannedOverlay />}
       {openChatId && <ChatView chatId={openChatId} />}
       {openChannelId && <ChannelView channelId={openChannelId} />}
       {storyView && <StoryViewer />}
@@ -200,8 +203,30 @@ function Shell() {
   );
 }
 
+// ============ Cuenta suspendida ============
+// El administrador bloqueó esta cuenta: se cierra la sesión y no
+// puede seguir usando la app hasta que lo desbloquee.
+function BannedOverlay() {
+  const out = async () => {
+    try { await signOutCloud(); } catch { /* */ }
+    window.location.reload();
+  };
+  return (
+    <div className="fixed inset-0 z-[190] bg-[#0b0b16] grid place-items-center px-8 text-center">
+      <div>
+        <div className="w-16 h-16 rounded-3xl bg-rose-500/20 text-rose-400 grid place-items-center mx-auto"><Icon name="shield" size={30} /></div>
+        <p className="text-xl font-extrabold text-white mt-5">Cuenta suspendida</p>
+        <p className="text-sm text-white/50 mt-2 max-w-xs">
+          El administrador de Hey U! bloqueó esta cuenta por romper las normas de la comunidad.
+          Si crees que fue un error, contacta al soporte de la app.
+        </p>
+        <button onClick={out} className="mt-6 text-sm font-bold px-6 py-3 rounded-full bg-white/10 text-white hover:bg-white/15 transition">Cerrar sesión</button>
+      </div>
+    </div>
+  );
+}
+
 // ============ Falta configurar la nube ============
-// Se muestra solo si el administrador aún no pega las claves de Firebase.
 function SetupNeeded() {
   return (
     <div className="fixed inset-0 z-[100] bg-[#0b0b16] flex flex-col items-center justify-center px-8 text-center">

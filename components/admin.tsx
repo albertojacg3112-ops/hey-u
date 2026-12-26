@@ -17,15 +17,20 @@ import {
   subscribeStickerDrafts, adminSetDraftStatus, type StickerDraft,
   subscribeGoldPurchases, type GoldPurchaseDoc,
   isEmailAdmin,
+  adminSetShaamConfig, subscribeShaamConfig, shaamStatsAdmin, adminSetShaamAccess, adminResetShaamFree,
+  SHAM_FREE_USES, SHAM_COST_COINS, type ShaamConfig,
+  adminBanUser, subscribeAllPostsAdmin, deletePostCloud, type AdminPostRow,
 } from "./cloud";
 import { coinsToUsd } from "./gifts";
 import { GIFT_ANIMATIONS, autoAnimFor, GiftFx } from "./gift-animations";
 
-type Section = "resumen" | "usuarios" | "monedas" | "regalos" | "musica" | "publicidad" | "retiros" | "ia";
+type Section = "resumen" | "usuarios" | "shaam" | "moderacion" | "monedas" | "regalos" | "musica" | "publicidad" | "retiros" | "ia";
 
 const TITLES: Record<Section, string> = {
   resumen: "Resumen de la red",
   usuarios: "Usuarios",
+  shaam: "ShaamView",
+  moderacion: "Moderación",
   monedas: "Compras de Gold Coins",
   regalos: "Stickers de regalos",
   musica: "Música de la app",
@@ -67,6 +72,8 @@ export function AdminPanel({ onClose }: { onClose: () => void }) {
 
           {section === "resumen" && <Resumen onGo={setSection} />}
           {section === "usuarios" && <Usuarios toast={toast} />}
+          {section === "shaam" && <ShaamAdmin toast={toast} />}
+          {section === "moderacion" && <Moderacion toast={toast} />}
           {section === "monedas" && <Compras toast={toast} />}
           {section === "regalos" && <Regalos toast={toast} />}
           {section === "musica" && <Musica toast={toast} />}
@@ -163,6 +170,17 @@ function Usuarios({ toast }: { toast: (m: string) => void }) {
       toast("No se pudo enviar (verifica tu correo como admin)");
     }
   };
+  const ban = async (r: AdminUserRow) => {
+    const target = !r.banned;
+    if (target && !window.confirm(`¿BLOQUEAR a "${r.name || r.uid}"? No podrá usar la app y sus publicaciones se ocultarán de la red.`)) return;
+    if (!target && !window.confirm(`¿Desbloquear a "${r.name || r.uid}"?`)) return;
+    try {
+      await adminBanUser(r.uid, target);
+      toast(target ? "Usuario bloqueado" : "Usuario desbloqueado");
+    } catch {
+      toast("No se pudo actualizar (verifica tu correo como admin)");
+    }
+  };
 
   return (
     <div className="space-y-3">
@@ -173,11 +191,12 @@ function Usuarios({ toast }: { toast: (m: string) => void }) {
         <div key={r.uid} className="rounded-3xl border border-line bg-surface p-4 flex items-center gap-3">
           <Avatar name={r.name || "?"} grad={["#8b5cf6", "#ec4899"]} size={40} />
           <div className="flex-1 min-w-0">
-            <p className="font-semibold text-sm truncate">{r.name || "—"} {r.role === "admin" && <span className="text-[10px] grad text-white px-1.5 py-0.5 rounded-full ml-1">admin</span>}</p>
+            <p className="font-semibold text-sm truncate">{r.name || "—"} {r.role === "admin" && <span className="text-[10px] grad text-white px-1.5 py-0.5 rounded-full ml-1">admin</span>}{r.banned && <span className="text-[10px] bg-rose-500/20 text-rose-400 px-1.5 py-0.5 rounded-full ml-1">bloqueado</span>}{r.shaamAccess && <span className="text-[10px] bg-orange-500/20 text-orange-400 px-1.5 py-0.5 rounded-full ml-1">VIP ShaamView</span>}</p>
             <p className="text-[11px] text-dim truncate">{r.email || r.phone || r.uid}</p>
             <p className="text-[11px] text-dim">{r.goldCoins ?? 0} 🪙 compradas · {r.goldCoinsGifted ?? 0} 🪙 regaladas · ganó {coinsToUsd(r.giftsReceivedCoins ?? 0).toFixed(2)} USD</p>
           </div>
           <button onClick={() => give(r)} className="text-xs font-bold px-3 py-2 rounded-full border border-line hover:bg-white/5 shrink-0" title="Regalar coins">🪙</button>
+          <button onClick={() => ban(r)} className={`text-xs font-bold px-3 py-2 rounded-full shrink-0 ${r.banned ? "border border-line hover:bg-white/5" : "bg-amber-500/15 text-amber-400 hover:bg-amber-500/25"}`}>{r.banned ? "Desbloquear" : "Bloquear"}</button>
           <button onClick={() => del(r)} className="text-xs font-bold px-3 py-2 rounded-full bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 shrink-0">Borrar</button>
         </div>
       ))}
@@ -538,6 +557,163 @@ function Borradores({ toast }: { toast: (m: string) => void }) {
           )}
         </div>
       ))}
+    </div>
+  );
+}
+
+// ============ ShaamView · configuración y accesos ============
+function ShaamAdmin({ toast }: { toast: (m: string) => void }) {
+  const [stats, setStats] = useState<{ stories: number; chapters: number; kids: number } | null>(null);
+  const [cfg, setCfg] = useState<ShaamConfig>({ enabled: true, openToAll: true });
+  const [rows, setRows] = useState<AdminUserRow[]>([]);
+  const [q, setQ] = useState("");
+  useEffect(() => { shaamStatsAdmin().then(setStats).catch(() => setStats(null)); }, []);
+  useEffect(() => subscribeShaamConfig(setCfg), []);
+  useEffect(() => subscribeAllUsers(setRows), []);
+
+  const filtered = useMemo(() => {
+    const t = q.trim().toLowerCase();
+    if (!t) return rows.slice(0, 40);
+    return rows.filter((r) => (r.name || "").toLowerCase().includes(t) || (r.email || "").toLowerCase().includes(t) || r.uid.includes(t)).slice(0, 40);
+  }, [rows, q]);
+
+  const toggle = async (patch: Partial<ShaamConfig>, label: string) => {
+    try {
+      await adminSetShaamConfig(patch);
+      setCfg((c) => ({ ...c, ...patch }));
+      toast(label);
+    } catch { toast("No se pudo guardar (verifica tu rol de admin)"); }
+  };
+  const access = async (r: AdminUserRow, granted: boolean) => {
+    try {
+      await adminSetShaamAccess(r.uid, granted);
+      toast(granted ? `Acceso VIP a ShaamView dado a ${r.name || "usuario"}` : `Acceso VIP quitado a ${r.name || "usuario"}`);
+    } catch { toast("No se pudo actualizar (verifica tu rol de admin)"); }
+  };
+  const resetFree = async (r: AdminUserRow) => {
+    try {
+      await adminResetShaamFree(r.uid);
+      toast(`Creaciones gratis reiniciadas para ${r.name || "usuario"}`);
+    } catch { toast("No se pudo reiniciar"); }
+  };
+
+  return (
+    <div className="space-y-3">
+      {/* Estadísticas */}
+      <div className="grid grid-cols-3 gap-2">
+        <div className="rounded-2xl border border-line bg-surface p-3 text-center">
+          <p className="text-[10px] text-dim">Historias</p>
+          <p className="text-xl font-extrabold">{stats?.stories ?? "—"}</p>
+        </div>
+        <div className="rounded-2xl border border-line bg-surface p-3 text-center">
+          <p className="text-[10px] text-dim">Capítulos</p>
+          <p className="text-xl font-extrabold">{stats?.chapters ?? "—"}</p>
+        </div>
+        <div className="rounded-2xl border border-line bg-surface p-3 text-center">
+          <p className="text-[10px] text-dim">Modo kids</p>
+          <p className="text-xl font-extrabold">{stats?.kids ?? "—"}</p>
+        </div>
+      </div>
+
+      {/* Economy de ShaamView */}
+      <div className="rounded-3xl border border-line bg-surface p-4">
+        <p className="font-bold text-sm">Cómo se paga ShaamView</p>
+        <p className="text-[11px] text-dim mt-1.5">
+          Cada usuario tiene <b>{SHAM_FREE_USES} creaciones gratis</b> (crear el capítulo 1 o continuar la historia cuenta igual).
+          Después, cada capítulo cuesta <b>{SHAM_COST_COINS} Gold Coins</b> (salen primero de las regaladas y luego de las compradas).
+          Tú puedes regalar coins desde la sección Usuarios o dar acceso VIP sin límite abajo.
+        </p>
+      </div>
+
+      {/* Interruptores de la sección */}
+      <div className="rounded-3xl border border-line bg-surface p-4 space-y-3">
+        <p className="font-bold text-sm">Disponibilidad de la sección</p>
+        <button onClick={() => toggle({ enabled: !cfg.enabled }, cfg.enabled ? "ShaamView desactivada" : "ShaamView activada")}
+          className="w-full rounded-2xl border border-line bg-white/5 px-4 py-3 flex items-center gap-3">
+          <span className="text-left flex-1">
+            <p className="text-sm font-bold">Sección activada</p>
+            <p className="text-[10px] text-dim">Si la apagas, todos ven «en mantenimiento»</p>
+          </span>
+          <span className={`w-9 h-5 rounded-full relative transition ${cfg.enabled ? "bg-emerald-500" : "bg-white/15"}`}>
+            <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${cfg.enabled ? "left-[18px]" : "left-0.5"}`} />
+          </span>
+        </button>
+        <button onClick={() => toggle({ openToAll: !cfg.openToAll }, cfg.openToAll ? "Ahora es privada (solo VIP)" : "Abierta para todos")}
+          className="w-full rounded-2xl border border-line bg-white/5 px-4 py-3 flex items-center gap-3">
+          <span className="text-left flex-1">
+            <p className="text-sm font-bold">Abierta para todos</p>
+            <p className="text-[10px] text-dim">Si la apagas, solo entra quien tenga acceso VIP</p>
+          </span>
+          <span className={`w-9 h-5 rounded-full relative transition ${cfg.openToAll ? "bg-emerald-500" : "bg-white/15"}`}>
+            <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${cfg.openToAll ? "left-[18px]" : "left-0.5"}`} />
+          </span>
+        </button>
+      </div>
+
+      {/* Accesos VIP por usuario */}
+      <div className="rounded-3xl border border-line bg-surface p-4">
+        <p className="font-bold text-sm">Acceso VIP a ShaamView</p>
+        <p className="text-[11px] text-dim mt-1">Los usuarios con VIP usan ShaamView sin límite y sin gastar coins. Tu cuenta de administrador siempre tiene acceso.</p>
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar usuario por nombre, correo o ID"
+          className="w-full bg-white/5 border border-line rounded-2xl px-4 py-3 text-sm outline-none focus:border-[var(--accent)] mt-3" />
+        <div className="mt-3 space-y-2">
+          {filtered.map((r) => (
+            <div key={r.uid} className="rounded-2xl border border-line px-4 py-3 flex items-center gap-3">
+              <Avatar name={r.name || "?"} grad={["#f97316", "#fbbf24"]} size={34} />
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-semibold truncate">{r.name || "—"} {r.shaamAccess && <span className="text-[9px] font-extrabold bg-orange-500/20 text-orange-400 px-1.5 py-0.5 rounded-full ml-1">VIP</span>}</p>
+                <p className="text-[10px] text-dim truncate">{r.email || r.phone || r.uid}</p>
+              </div>
+              <button onClick={() => r.shaamAccess ? access(r, false) : access(r, true)}
+                className={`text-[11px] font-bold px-3 py-2 rounded-full shrink-0 ${r.shaamAccess ? "bg-rose-500/15 text-rose-400" : "bg-emerald-500/15 text-emerald-400"}`}>
+                {r.shaamAccess ? "Quitar" : "Dar acceso"}
+              </button>
+              <button onClick={() => resetFree(r)} className="text-[11px] font-bold px-3 py-2 rounded-full border border-line shrink-0" title="Reinicia sus 3 creaciones gratis">Reset</button>
+            </div>
+          ))}
+          {filtered.length === 0 && <p className="text-sm text-dim text-center py-4">Sin usuarios</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============ Moderación · publicaciones de la red ============
+function Moderacion({ toast }: { toast: (m: string) => void }) {
+  const [rows, setRows] = useState<AdminPostRow[]>([]);
+  const [q, setQ] = useState("");
+  useEffect(() => subscribeAllPostsAdmin(setRows), []);
+  const filtered = useMemo(() => {
+    const t = q.trim().toLowerCase();
+    if (!t) return rows;
+    return rows.filter((r) => (r.name || "").toLowerCase().includes(t) || (r.text || "").toLowerCase().includes(t));
+  }, [rows, q]);
+
+  const del = async (r: AdminPostRow) => {
+    if (!window.confirm("¿Borrar esta publicación de la red? Esta acción no se puede deshacer.")) return;
+    try {
+      await deletePostCloud(r.id, r.media);
+      toast("Publicación borrada");
+    } catch { toast("No se pudo borrar (verifica tu rol de admin)"); }
+  };
+
+  return (
+    <div className="space-y-3">
+      <p className="text-[11px] text-dim px-1">Últimas {rows.length} publicaciones de Blynk. Borra las que rompan las normas de la comunidad o no correspondan a la app.</p>
+      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar por autor o texto"
+        className="w-full bg-surface border border-line rounded-2xl px-4 py-3 text-sm outline-none focus:border-[var(--accent)]" />
+      {filtered.map((r) => (
+        <div key={r.id} className="rounded-3xl border border-line bg-surface p-4 flex items-start gap-3">
+          <Avatar name={r.name || "?"} grad={["#8b5cf6", "#ec4899"]} size={38} />
+          <div className="flex-1 min-w-0">
+            <p className="font-semibold text-sm truncate">{r.name || "—"} <span className="text-[10px] text-dim font-normal">· {r.at ? new Date(r.at).toLocaleDateString("es-MX", { day: "numeric", month: "short" }) : ""}</span></p>
+            <p className="text-xs text-dim mt-0.5 line-clamp-3">{r.text || "(sin texto)"}</p>
+            {r.media && <p className="text-[10px] mt-1 font-bold" style={{ color: "var(--accent)" }}>{r.mediaKind === "video" ? "Video adjunto" : "Imagen adjunta"}</p>}
+          </div>
+          <button onClick={() => del(r)} className="text-xs font-bold px-3 py-2 rounded-full bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 shrink-0">Borrar</button>
+        </div>
+      ))}
+      {filtered.length === 0 && <p className="text-sm text-dim text-center py-6">No hay publicaciones</p>}
     </div>
   );
 }

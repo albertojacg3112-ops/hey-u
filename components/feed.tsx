@@ -12,8 +12,17 @@ import { uploadMediaFile } from "./storage";
 import { MImg, MVideo } from "./media-view";
 import { RichTextWithPreview } from "./link-preview";
 import { ActionSheet, ConfirmSheet, EditSheet, EditedTag, useLongPress, type MenuAction } from "./actions";
-import { subscribeAds, subscribeGiftCatalog, sendGiftCloud, type AdDoc, type GiftItem } from "./cloud";
+import { subscribeAds, subscribeGiftCatalog, sendGiftCloud, subscribeBannedUids, type AdDoc, type GiftItem } from "./cloud";
 import { useEffect } from "react";
+
+// Usuarios bloqueados por el administrador: sus publicaciones se
+// ocultan de la red (la lista vive en config/banned y la mantiene
+// el panel de administrador).
+function useBannedUids(): string[] {
+  const [banned, setBanned] = useState<string[]>([]);
+  useEffect(() => subscribeBannedUids(setBanned), []);
+  return banned;
+}
 
 // ============================================================
 // REGALAR GOLD COINS EN PUBLICACIONES (monetización de creadores)
@@ -120,6 +129,8 @@ export function FeedTab() {
   const [composeOpen, setComposeOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [ads, setAds] = useState<AdDoc[]>([]);
+  const banned = useBannedUids();
+  const visible = banned.length ? s.posts.filter((p) => !banned.includes(p.userId)) : s.posts;
 
   // El botón "+" del menú Crear abre el compositor del feed
   useEffect(() => {
@@ -142,7 +153,7 @@ export function FeedTab() {
           </button>
         </div>
 
-        {s.posts.length === 0 && (
+        {visible.length === 0 && (
           <div className="px-4 mt-2">
             <div className="rounded-3xl border border-line bg-surface p-5 text-center">
               <EmptyState icon="home" title="Tu Blynk está vacío" desc="Publica tu primera publicación o invita a tus amigos para llenarlo de vida" />
@@ -155,7 +166,7 @@ export function FeedTab() {
         )}
 
         <div className="divide-y divide-line/60">
-          {s.posts.map((post, i) => (
+          {visible.map((post, i) => (
             <React.Fragment key={post.id}>
               <PostCard post={post} />
               {(i + 1) % 4 === 0 && ads[Math.floor(i / 4) % Math.max(ads.length, 1)] && (
@@ -163,7 +174,7 @@ export function FeedTab() {
               )}
             </React.Fragment>
           ))}
-          {s.posts.length > 0 && ads.length > 0 && s.posts.length % 4 !== 0 && <div className="py-1"><AdCard ad={ads[0]} /></div>}
+          {visible.length > 0 && ads.length > 0 && visible.length % 4 !== 0 && <div className="py-1"><AdCard ad={ads[0]} /></div>}
         </div>
       </div>
 

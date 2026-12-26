@@ -24,6 +24,7 @@ import { CineSheet } from "./cine";
 import { JobSheet } from "./job";
 import { OrexSheet } from "./orex";
 import { DiscoverModal } from "./discover";
+import { ShaamSheet } from "./shaam";
 
 // ============ Menú "+" (Crear: publicar, transmitir, IA y más) ============
 export function PlusSheet({ onClose }: { onClose: () => void }) {
@@ -38,25 +39,7 @@ export function PlusSheet({ onClose }: { onClose: () => void }) {
   const [jobOpen, setJobOpen] = useState(false);
   const [orexOpen, setOrexOpen] = useState(false);
   const [flintOpen, setFlintOpen] = useState(false);
-
-  // CIERRE FÁCIL del menú "+": además de tocar la zona oscura,
-  // ahora funcionan el botón "‹", la tecla Escape y el botón "atrás" del teléfono.
-  useEffect(() => {
-    let closedByPop = false;
-    try { window.history.pushState({ heyuPlus: Date.now() }, ""); } catch {}
-    const onPop = () => { closedByPop = true; onClose(); };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("popstate", onPop);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("popstate", onPop);
-      window.removeEventListener("keydown", onKey);
-      if (!closedByPop) {
-        try { if ((window.history.state as { heyuPlus?: number })?.heyuPlus) window.history.back(); } catch {}
-      }
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const [shaamOpen, setShaamOpen] = useState(false);
 
   const goFeedCompose = () => {
     setTab("feed");
@@ -67,11 +50,7 @@ export function PlusSheet({ onClose }: { onClose: () => void }) {
   return (
     <div className="fixed inset-0 z-[120] flex flex-col justify-end bg-black/60" onClick={onClose}>
       <div className="bg-[var(--bg)] border-t border-line rounded-t-[32px] p-5 pb-[max(env(safe-area-inset-bottom),20px)] max-w-[560px] w-full mx-auto max-h-[88dvh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between mb-3">
-          <button onClick={onClose} className="p-2 -ml-2 rounded-full hover:bg-white/10" aria-label="Cerrar"><Icon name="left" size={20} /></button>
-          <span className="w-10 h-1 rounded-full bg-white/15" />
-          <span className="w-9" aria-hidden="true" />
-        </div>
+        <div className="w-10 h-1 rounded-full bg-white/15 mx-auto mb-4" />
         <p className="font-extrabold text-lg text-center mb-1">Crear</p>
         <p className="text-[11px] text-dim text-center mb-4">¿Qué vas a publicar hoy?</p>
 
@@ -106,6 +85,17 @@ export function PlusSheet({ onClose }: { onClose: () => void }) {
               <p className="font-bold text-sm">Flux Studio</p>
               <p className="text-[10px] text-dim">crea imágenes con IA y publícalas · 3 gratis</p>
             </span>
+          </button>
+
+          {/* SHAAMVIEW: crea tus animes, historias y mangas con IA, función original de Hey U! */}
+          <button onClick={() => setShaamOpen(true)}
+            className="col-span-2 rounded-3xl border border-line bg-surface p-4 flex items-center gap-4 hover:bg-white/5 active:scale-95 transition relative">
+            <span className="w-11 h-11 rounded-2xl bg-orange-500/15 text-orange-400 grid place-items-center shrink-0"><Icon name="zap" size={20} /></span>
+            <span className="text-left">
+              <p className="font-bold text-sm">ShaamView · Crea tu anime</p>
+              <p className="text-[10px] text-dim">animes, historias y mangas con personajes, poderes y más · 3 gratis</p>
+            </span>
+            <span className="ml-auto text-[10px] font-bold text-orange-400">Nuevo</span>
           </button>
 
           {/* ZWISH: ver películas/videos juntos y sincronizados, función original de Hey U! */}
@@ -156,6 +146,7 @@ export function PlusSheet({ onClose }: { onClose: () => void }) {
       {aiOpen && <AICreator onClose={() => { setAiOpen(false); }} />}
       {editorOpen && <VideoEditor onClose={() => { setEditorOpen(false); onClose(); }} />}
       {studioOpen && <StudioIA onClose={() => setStudioOpen(false)} />}
+      {shaamOpen && <ShaamSheet onClose={() => setShaamOpen(false)} />}
       {cineOpen && <CineSheet onClose={() => setCineOpen(false)} />}
       {jobOpen && <JobSheet onClose={() => setJobOpen(false)} />}
       {orexOpen && <OrexSheet onClose={() => setOrexOpen(false)} />}
