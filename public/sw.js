@@ -1,6 +1,6 @@
 // Service Worker de Hey U!: cache para uso offline e instalación estable
-// v15: cierre fácil del menú Crear (botón ‹, tecla Escape y botón atrás del teléfono) · © Grupo Gold Life Int.
-const CACHE = "heyu-v15";
+// v18: ShaamView (animes e historias con IA), dashboard de administrador y moderación · © Grupo Gold Life Int.
+const CACHE = "heyu-v18";
 const CORE = ["/", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/logo-full.png", "/icons/bubble-azul.png"];
 
 self.addEventListener("message", (e) => {
