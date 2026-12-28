@@ -1,6 +1,6 @@
 // Service Worker de Hey U!: cache para uso offline e instalación estable
-// v18: ShaamView (animes e historias con IA), dashboard de administrador y moderación · © Grupo Gold Life Int.
-const CACHE = "heyu-v18";
+// v19: panel de administrador visible en el menú + y en Ajustes, sincronización de identidad, recarga automática de versiones · © Grupo Gold Life Int.
+const CACHE = "heyu-v19";
 const CORE = ["/", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/logo-full.png", "/icons/bubble-azul.png"];
 
 self.addEventListener("message", (e) => {
