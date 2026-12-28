@@ -254,6 +254,7 @@ function SetupNeeded() {
 
 // ============ Splash de entrada ============
 // Se muestra con el logo oficial al abrir la app y se desvanece solo.
+// Incluye la firma de la empresa dueña: Gold Life Int. by Alberto Campos.
 function Splash() {
   const [gone, setGone] = useState(false);
   const [out, setOut] = useState(false);
@@ -276,6 +277,11 @@ function Splash() {
         <div className="w-28 h-1 rounded-full bg-white/10 overflow-hidden">
           <div className="splash-bar h-full w-1/3 rounded-full" style={{ background: "linear-gradient(90deg, #f97316, #fbbf24)" }} />
         </div>
+      </div>
+      {/* Firma de la empresa al abrir, siempre visible en el splash */}
+      <div className="absolute bottom-10 left-0 right-0 px-6 text-center">
+        <p className="text-sm font-bold text-white/80 tracking-wide">Gold Life Int.</p>
+        <p className="text-[10px] text-white/40 mt-0.5">by Alberto Campos</p>
       </div>
     </div>
   );
