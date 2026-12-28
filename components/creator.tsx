@@ -15,7 +15,7 @@ import { Icon } from "./icons";
 import { PrimaryButton } from "./ui";
 import { LiveOverlay } from "./live";
 import { startLiveCloud } from "./cloud";
-import { submitStickerDraft, subscribeMusic, type MusicTrack, DONOR_COINS_PER_LEVEL } from "./cloud";
+import { submitStickerDraft, subscribeMusic, type MusicTrack, DONOR_COINS_PER_LEVEL, isEmailAdmin } from "./cloud";
 import { useMyGold, donorLevelOf } from "./gifts";
 import { uploadRecordedBlob } from "./storage";
 import { publishPostCloud } from "./cloud";
@@ -28,7 +28,7 @@ import { ShaamSheet } from "./shaam";
 
 // ============ Menú "+" (Crear: publicar, transmitir, IA y más) ============
 export function PlusSheet({ onClose }: { onClose: () => void }) {
-  const { setTab, openChannel, authUid } = useStore();
+  const { setTab, openChannel, authUid, s } = useStore();
   const gold = useMyGold();
   const level = donorLevelOf(gold?.giftsSentCoins ?? 0);
   const [livePick, setLivePick] = useState(false);
@@ -139,6 +139,18 @@ export function PlusSheet({ onClose }: { onClose: () => void }) {
               <p className="text-[10px] text-dim">tarjetas de personas: si se gustan mutuamente, chatean</p>
             </span>
           </button>
+
+          {/* PANEL DE ADMINISTRADOR: visible solo para el dueño de Hey U! */}
+          {isEmailAdmin(s.email) && (
+            <button onClick={() => { onClose(); window.setTimeout(() => window.dispatchEvent(new Event("heyu-admin")), 60); }}
+              className="col-span-2 rounded-3xl border border-amber-500/40 bg-amber-500/10 p-4 flex items-center gap-4 hover:bg-amber-500/15 active:scale-95 transition">
+              <span className="w-11 h-11 rounded-2xl bg-amber-500/20 text-amber-400 grid place-items-center shrink-0"><Icon name="shield" size={20} /></span>
+              <span className="text-left">
+                <p className="font-bold text-sm text-amber-300">Panel de administrador</p>
+                <p className="text-[10px] text-dim">usuarios, Gold Coins, moderación, ShaamView y más</p>
+              </span>
+            </button>
+          )}
         </div>
       </div>
 

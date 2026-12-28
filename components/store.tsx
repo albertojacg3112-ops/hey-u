@@ -158,10 +158,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setNow(Date.now());
   }, []);
 
-  // Observador de autenticación real
+  // Observador de autenticación real. Sincroniza TAMBIÉN el correo desde
+  // Firebase: así el panel de administrador aparece siempre que la sesión
+  // sea del dueño, aunque el estado guardado en el aparato sea viejo.
   useEffect(() => {
-    return cloud.onAuth((u) => setAuthUid(u ? u.uid : null));
-  }, []);
+    return cloud.onAuth((u) => {
+      setAuthUid(u ? u.uid : null);
+      const em = (u?.email || "").trim().toLowerCase();
+      if (em) patchS((prev) => (prev && (prev.email || "").trim().toLowerCase() !== em ? { ...prev, email: em } : prev));
+    });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Aplicar tema, acento y preferencias visuales
   useEffect(() => {

@@ -192,6 +192,12 @@ function Hub({ onOpen, onClose }: { onOpen: (s: Screen) => void; onClose: () => 
         </div>
         <p className="text-sm text-dim px-1 mb-1">{s.me.status}</p>
 
+        {isEmailAdmin(s.email) && (
+          <SGroup label="Administración">
+            <SRow icon="shield" title="Panel de administrador" desc="Usuarios, Gold Coins, moderación, ShaamView y más" onClick={() => window.dispatchEvent(new Event("heyu-admin"))} />
+          </SGroup>
+        )}
+
         <SGroup label="Cuenta">
           <SRow icon="shield" title="Cuenta y seguridad" desc="Tu correo, cerrar sesión, eliminar cuenta" onClick={() => onOpen("cuenta")} />
           <SRow icon="lock" title="Privacidad" desc="Última conexión, bloqueos, mensajes temporales" onClick={() => onOpen("privacidad")} />
@@ -208,9 +214,6 @@ function Hub({ onOpen, onClose }: { onOpen: (s: Screen) => void; onClose: () => 
           <SRow icon="store" title="Ventas y comisiones" desc="Tu nivel de vendedor, comisión y liquidaciones" onClick={() => onOpen("ventas")} />
           <SRow icon="bag" title="Mis pedidos" desc="Compras hechas en Hey U! Shop" onClick={() => onOpen("pedidos")} />
           <SRow icon="zap" title="Monedero Gold Coins" desc="Tu saldo, nivel de donador y retiros a tu cuenta" onClick={() => window.dispatchEvent(new Event("heyu-wallet"))} />
-          {isEmailAdmin(s.email) && (
-            <SRow icon="shield" title="Panel de administrador" desc="Usuarios, stickers, música, publicidad y retiros" onClick={() => window.dispatchEvent(new Event("heyu-admin"))} />
-          )}
           <SRow icon="calendar" title="Eventos" desc="Visualizar y administrar" badge={upcoming > 0 ? String(upcoming) : undefined} onClick={() => onOpen("eventos")} />
           <SRow icon="star" title="Destacados" desc="Mensajes guardados" badge={unreadStars > 0 ? String(unreadStars) : undefined} onClick={() => onOpen("destacados")} />
           <SRow icon="database" title="Almacenamiento y datos" desc="Descargas automáticas y caché" onClick={() => onOpen("storage")} />

@@ -57,6 +57,16 @@ function Shell() {
   useEffect(() => {
     if (typeof navigator !== "undefined" && "serviceWorker" in navigator && process.env.NODE_ENV === "production") {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
+      // Cuando entra una versión nueva, la app se recarga sola UNA vez:
+      // así todos reciben siempre la versión más reciente sin tocar nada.
+      let recargado = false;
+      const onCtrl = () => {
+        if (recargado) return;
+        recargado = true;
+        window.location.reload();
+      };
+      navigator.serviceWorker.addEventListener("controllerchange", onCtrl);
+      return () => navigator.serviceWorker.removeEventListener("controllerchange", onCtrl);
     }
   }, []);
 
