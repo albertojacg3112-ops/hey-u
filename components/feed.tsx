@@ -12,7 +12,7 @@ import { uploadMediaFile } from "./storage";
 import { MImg, MVideo } from "./media-view";
 import { RichTextWithPreview } from "./link-preview";
 import { ActionSheet, ConfirmSheet, EditSheet, EditedTag, useLongPress, type MenuAction } from "./actions";
-import { subscribeAds, subscribeGiftCatalog, sendGiftCloud, subscribeBannedUids, type AdDoc, type GiftItem } from "./cloud";
+import { subscribeAds, subscribeGiftCatalog, sendGiftCloud, subscribeBannedUids, subscribeMonetization, type AdDoc, type GiftItem, type MonetizationConfig } from "./cloud";
 import { useEffect } from "react";
 
 // Usuarios bloqueados por el administrador: sus publicaciones se
@@ -129,6 +129,8 @@ export function FeedTab() {
   const [composeOpen, setComposeOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [ads, setAds] = useState<AdDoc[]>([]);
+  // Monetización controlada por el dueño: interruptor y frecuencia de anuncios
+  const [monet, setMonet] = useState<MonetizationConfig>({ adsOn: true, adsEvery: 4 });
   const banned = useBannedUids();
   const visible = banned.length ? s.posts.filter((p) => !banned.includes(p.userId)) : s.posts;
 
@@ -138,8 +140,9 @@ export function FeedTab() {
     window.addEventListener("heyu-compose", onCompose);
     return () => window.removeEventListener("heyu-compose", onCompose);
   }, []);
-  // Anuncios del administrador (uno cada 4 publicaciones)
+  // Anuncios del administrador, con la frecuencia que fije en su panel
   useEffect(() => subscribeAds(setAds), []);
+  useEffect(() => subscribeMonetization(setMonet), []);
 
   return (
     <div className="flex-1 overflow-y-auto pb-28">
@@ -169,12 +172,12 @@ export function FeedTab() {
           {visible.map((post, i) => (
             <React.Fragment key={post.id}>
               <PostCard post={post} />
-              {(i + 1) % 4 === 0 && ads[Math.floor(i / 4) % Math.max(ads.length, 1)] && (
-                <div className="py-1"><AdCard ad={ads[Math.floor(i / 4) % ads.length]} /></div>
+              {(monet.adsOn && ads.length > 0) && (i + 1) % monet.adsEvery === 0 && (
+                <div className="py-1"><AdCard ad={ads[Math.floor(i / monet.adsEvery) % ads.length]} /></div>
               )}
             </React.Fragment>
           ))}
-          {visible.length > 0 && ads.length > 0 && visible.length % 4 !== 0 && <div className="py-1"><AdCard ad={ads[0]} /></div>}
+          {monet.adsOn && ads.length > 0 && visible.length > 0 && visible.length % monet.adsEvery !== 0 && <div className="py-1"><AdCard ad={ads[0]} /></div>}
         </div>
       </div>
 

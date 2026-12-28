@@ -2034,6 +2034,156 @@ export async function adminDeleteAd(id: ID): Promise<void> {
   await deleteDoc(doc(f.db, "ads", id));
 }
 
+// ---------- MONETIZACIÓN RÁPIDA · config/monetization ----------
+// Interruptores que el dueño controla desde su panel:
+//   adsOn    → anuncios visibles en Blynk (sí/no)
+//   adsEvery → cada cuántas publicaciones aparece un anuncio
+export interface MonetizationConfig { adsOn: boolean; adsEvery: number }
+const MONET_DEFAULT: MonetizationConfig = { adsOn: true, adsEvery: 4 };
+
+export function subscribeMonetization(cb: (m: MonetizationConfig) => void): () => void {
+  const f = fb(); if (!f) { cb(MONET_DEFAULT); return () => {}; }
+  return onSnapshot(doc(f.db, "config", "monetization"),
+    (snap) => {
+      const d = snap.data() as any;
+      cb({
+        adsOn: d?.adsOn !== false,
+        adsEvery: Math.max(1, Math.min(12, Math.round(Number(d?.adsEvery) || MONET_DEFAULT.adsEvery))),
+      });
+    },
+    () => cb(MONET_DEFAULT));
+}
+
+export async function adminSetMonetization(patch: Partial<MonetizationConfig>): Promise<void> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  await setDoc(doc(f.db, "config", "monetization"), { ...patch, updatedAt: serverTimestamp() }, { merge: true });
+}
+
+// ---------- DIAGNÓSTICO · el agente que revisa toda la app ----------
+// Corre chequeos REALES contra Firebase y las APIs del servidor y
+// devuelve una fila por área del sistema. Se usa en el panel de
+// administrador (sección Diagnóstico): verde = bien, ámbar = lento,
+// rojo = hay que atenderlo.
+export interface DiagRow { name: string; state: "ok" | "lento" | "error"; detail: string; ms: number }
+
+// Envuelve una suscripción de Firestore y se resuelve con su primer dato
+// (o "lento" si en 7 s no llegó nada: normalmente falta un índice).
+function diagFirst<T>(sub: (cb: (v: T) => void) => () => void, ms = 7000): Promise<{ state: "ok" | "lento"; n: number }> {
+  return new Promise((res) => {
+    let done = false;
+    let un: (() => void) | undefined;
+    const finish = (r: { state: "ok" | "lento"; n: number }) => {
+      if (done) return;
+      done = true; window.clearTimeout(t);
+      try { un?.(); } catch { /* */ }
+      res(r);
+    };
+    const t = window.setTimeout(() => finish({ state: "lento", n: 0 }), ms);
+    try {
+      un = sub((v: any) => {
+        const n = Array.isArray(v) ? v.length : (v ? 1 : 0);
+        finish({ state: "ok", n });
+      });
+    } catch { finish({ state: "lento", n: 0 }); }
+  });
+}
+
+export async function diagRun(): Promise<DiagRow[]> {
+  const rows: DiagRow[] = [];
+  const f = fb();
+  if (!f || typeof window === "undefined") {
+    return [{ name: "Firebase", state: "error", detail: "No está configurado en este aparato", ms: 0 }];
+  }
+  const u = f.auth.currentUser;
+
+  // 1 · Sesión del dueño
+  rows.push({
+    name: "Sesión del dueño",
+    state: u ? (u.emailVerified ? "ok" : "lento") : "error",
+    detail: u
+      ? `${u.email || "sin correo"}${u.emailVerified ? " · correo verificado" : " · correo SIN verificar (confírmalo en tu Gmail)"}`
+      : "no hay sesión iniciada",
+    ms: 0,
+  });
+
+  const uid = u?.uid;
+  if (!uid) {
+    rows.push({ name: "Firestore", state: "error", detail: "sin sesión no se puede probar la base", ms: 0 });
+    return rows;
+  }
+
+  // 2 · Escritura real (la marca de conexión que la app guarda normalmente)
+  let t0 = Date.now();
+  try {
+    await heartbeat(uid);
+    rows.push({ name: "Firestore · escritura", state: "ok", detail: "guardó la marca de conexión", ms: Date.now() - t0 });
+  } catch (e: any) {
+    rows.push({ name: "Firestore · escritura", state: "error", detail: String(e?.code || e?.message || "permiso denegado"), ms: Date.now() - t0 });
+  }
+
+  // 3 · Lectura del perfil propio
+  t0 = Date.now();
+  try {
+    const snap = await getDoc(doc(f.db, "users", uid));
+    rows.push({ name: "Firestore · lectura", state: snap.exists() ? "ok" : "lento", detail: snap.exists() ? "perfil leído correctamente" : "tu perfil aún no existe en la base", ms: Date.now() - t0 });
+  } catch (e: any) {
+    rows.push({ name: "Firestore · lectura", state: "error", detail: String(e?.code || e?.message || "error de lectura"), ms: Date.now() - t0 });
+  }
+
+  // 4 · Wyless (mensajería)
+  const t1 = Date.now();
+  const chats = await diagFirst((cb) => subscribeChats(uid, cb));
+  rows.push({ name: "Wyless · chats", state: chats.state, detail: chats.state === "ok" ? `${chats.n} chats cargados` : "sin respuesta en 7 s (revisa los índices que Firestore pida)", ms: Date.now() - t1 });
+
+  // 5 · Blynk (publicaciones)
+  const t2 = Date.now();
+  const posts = await diagFirst((cb) => subscribePosts(uid, cb));
+  rows.push({ name: "Blynk · publicaciones", state: posts.state, detail: posts.state === "ok" ? `${posts.n} publicaciones cargadas` : "sin respuesta en 7 s (revisa los índices que Firestore pida)", ms: Date.now() - t2 });
+
+  // 6 · Monedero
+  const t3 = Date.now();
+  const gold = await diagFirst((cb) => subscribeMyProfile(uid, cb));
+  rows.push({ name: "Monedero Gold Coins", state: gold.state, detail: gold.state === "ok" ? "saldo, nivel y datos accesibles" : "sin respuesta en 7 s", ms: Date.now() - t3 });
+
+  // 7 · Publicidad
+  const t4 = Date.now();
+  const ads = await diagFirst(subscribeAds);
+  rows.push({ name: "Publicidad", state: ads.state, detail: ads.state === "ok" ? `${ads.n} anuncios activos en el catálogo` : "sin respuesta en 7 s", ms: Date.now() - t4 });
+
+  // 8 · API de ShaamView
+  t0 = Date.now();
+  try {
+    const r = await fetch("/api/shaam", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    const j = await r.json().catch(() => ({} as any));
+    const good = j?.error === "sin_prompt";
+    rows.push({ name: "ShaamView · estudio IA", state: good ? "ok" : "lento", detail: good ? "el servidor responde correctamente" : `respuesta inesperada (HTTP ${r.status})`, ms: Date.now() - t0 });
+  } catch {
+    rows.push({ name: "ShaamView · estudio IA", state: "error", detail: "el servidor no responde", ms: Date.now() - t0 });
+  }
+
+  // 9 · API de Job
+  t0 = Date.now();
+  try {
+    const r = await fetch("/api/job", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    const j = await r.json().catch(() => ({} as any));
+    const good = j?.error === "sin_mensaje";
+    rows.push({ name: "Job · asistente IA", state: good ? "ok" : "lento", detail: good ? "el servidor responde correctamente" : `respuesta inesperada (HTTP ${r.status})`, ms: Date.now() - t0 });
+  } catch {
+    rows.push({ name: "Job · asistente IA", state: "error", detail: "el servidor no responde", ms: Date.now() - t0 });
+  }
+
+  // 10 · Versión instalada en este aparato
+  try {
+    const keys = await caches.keys();
+    const v = keys.find((k) => k.startsWith("heyu-"));
+    rows.push({ name: "Versión en este aparato", state: v ? "ok" : "lento", detail: v ? `${v} · service worker activo` : "sin caché guardada (abre la app instalada en tu teléfono)", ms: 0 });
+  } catch {
+    rows.push({ name: "Versión en este aparato", state: "lento", detail: "no se pudo leer la versión del service worker", ms: 0 });
+  }
+
+  return rows;
+}
+
 // ---------- Borradores de stickers creados con IA ----------
 export async function submitStickerDraft(d: { name: string; prompt: string; emoji: string; color: string; priceCoins: number }): Promise<void> {
   const f = fb(); const me = currentAuthUid();

@@ -20,23 +20,27 @@ import {
   adminSetShaamConfig, subscribeShaamConfig, shaamStatsAdmin, adminSetShaamAccess, adminResetShaamFree,
   SHAM_FREE_USES, SHAM_COST_COINS, type ShaamConfig,
   adminBanUser, subscribeAllPostsAdmin, deletePostCloud, type AdminPostRow,
+  subscribeMonetization, adminSetMonetization, type MonetizationConfig,
+  diagRun, type DiagRow,
 } from "./cloud";
 import { coinsToUsd } from "./gifts";
 import { GIFT_ANIMATIONS, autoAnimFor, GiftFx } from "./gift-animations";
 
-type Section = "resumen" | "usuarios" | "shaam" | "moderacion" | "monedas" | "regalos" | "musica" | "publicidad" | "retiros" | "ia";
+type Section = "resumen" | "usuarios" | "shaam" | "moderacion" | "monetizacion" | "monedas" | "regalos" | "musica" | "publicidad" | "retiros" | "ia" | "diagnostico";
 
 const TITLES: Record<Section, string> = {
   resumen: "Resumen de la red",
   usuarios: "Usuarios",
   shaam: "ShaamView",
   moderacion: "Moderación",
+  monetizacion: "Monetización",
   monedas: "Compras de Gold Coins",
   regalos: "Stickers de regalos",
   musica: "Música de la app",
   publicidad: "Publicidad",
   retiros: "Retiros de creadores",
   ia: "Stickers con IA (borradores)",
+  diagnostico: "Diagnóstico",
 };
 
 export function AdminPanel({ onClose }: { onClose: () => void }) {
@@ -74,12 +78,14 @@ export function AdminPanel({ onClose }: { onClose: () => void }) {
           {section === "usuarios" && <Usuarios toast={toast} />}
           {section === "shaam" && <ShaamAdmin toast={toast} />}
           {section === "moderacion" && <Moderacion toast={toast} />}
+          {section === "monetizacion" && <Monetizacion toast={toast} />}
           {section === "monedas" && <Compras toast={toast} />}
           {section === "regalos" && <Regalos toast={toast} />}
           {section === "musica" && <Musica toast={toast} />}
           {section === "publicidad" && <Publicidad toast={toast} />}
           {section === "retiros" && <Retiros toast={toast} />}
           {section === "ia" && <Borradores toast={toast} />}
+          {section === "diagnostico" && <Diagnostico toast={toast} />}
         </div>
       </div>
     </div>
@@ -106,6 +112,8 @@ function Resumen({ onGo }: { onGo: (s: Section) => void }) {
     { label: "Anuncios activos", value: st?.ads, go: "publicidad" },
     { label: "Pistas de música", value: st?.music, go: "musica" },
     { label: "Borradores IA", value: st?.drafts, go: "ia" },
+    { label: "Monetización", value: undefined, go: "monetizacion" },
+    { label: "Chequeo de la app", value: undefined, go: "diagnostico" },
   ];
   return (
     <div className="space-y-3">
@@ -714,6 +722,181 @@ function Moderacion({ toast }: { toast: (m: string) => void }) {
         </div>
       ))}
       {filtered.length === 0 && <p className="text-sm text-dim text-center py-6">No hay publicaciones</p>}
+    </div>
+  );
+}
+
+// ============ Monetización ============
+// Todo lo que genera dinero en un solo lugar: interruptor de anuncios,
+// frecuencia, creador de anuncios, ingresos de Gold Coins y precios.
+function Monetizacion({ toast }: { toast: (m: string) => void }) {
+  const [m, setM] = useState<MonetizationConfig>({ adsOn: true, adsEvery: 4 });
+  const [purchases, setPurchases] = useState<GoldPurchaseDoc[]>([]);
+  useEffect(() => subscribeMonetization(setM), []);
+  useEffect(() => subscribeGoldPurchases(setPurchases), []);
+
+  const reales = purchases.filter((p) => !p.demo);
+  const ingresoUsd = reales.reduce((a, p) => a + (p.usd || 0), 0);
+  const monedasVendidas = reales.reduce((a, p) => a + (p.coins || 0), 0);
+
+  const toggleAds = async () => {
+    const next = !m.adsOn;
+    setM((prev) => ({ ...prev, adsOn: next }));
+    try { await adminSetMonetization({ adsOn: next }); toast(next ? "Anuncios ACTIVADOS en Blynk" : "Anuncios APAGADOS en Blynk"); }
+    catch { setM((prev) => ({ ...prev, adsOn: !next })); toast("No se pudo guardar (verifica tu rol de admin)"); }
+  };
+  const setEvery = async (n: number) => {
+    const prev = m.adsEvery;
+    setM((p) => ({ ...p, adsEvery: n }));
+    try { await adminSetMonetization({ adsEvery: n }); toast(`Un anuncio cada ${n} publicaciones`); }
+    catch { setM((p) => ({ ...p, adsEvery: prev })); toast("No se pudo guardar"); }
+  };
+
+  return (
+    <div className="space-y-3">
+      {/* Interruptor maestro de anuncios */}
+      <div className="rounded-3xl border border-line bg-surface p-4">
+        <div className="flex items-center gap-3">
+          <div className="flex-1">
+            <p className="font-bold text-sm">Anuncios en Blynk</p>
+            <p className="text-[11px] text-dim mt-0.5">El interruptor general de la publicidad de la red. Se aplica a todos los usuarios al instante.</p>
+          </div>
+          <button onClick={toggleAds}
+            className={`relative w-14 h-8 rounded-full transition shrink-0 ${m.adsOn ? "bg-emerald-500" : "bg-white/15"}`}
+            aria-label="Activar o apagar anuncios">
+            <span className={`absolute top-1 h-6 w-6 rounded-full bg-white transition-all ${m.adsOn ? "left-7" : "left-1"}`} />
+          </button>
+        </div>
+        {m.adsOn && (
+          <div className="mt-4">
+            <p className="text-[11px] text-dim mb-2">Frecuencia: un anuncio cada...</p>
+            <div className="grid grid-cols-5 gap-2">
+              {[2, 3, 4, 6, 8].map((n) => (
+                <button key={n} onClick={() => setEvery(n)}
+                  className={`py-2 rounded-2xl text-xs font-bold border transition ${m.adsEvery === n ? "grad text-white border-transparent" : "border-line bg-white/5 text-dim"}`}>
+                  {n}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Ingresos de Gold Coins */}
+      <div className="rounded-3xl border border-line bg-surface p-4">
+        <p className="font-bold text-sm">Ingresos de Gold Coins</p>
+        <div className="grid grid-cols-3 gap-3 mt-3">
+          <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/25 p-3">
+            <p className="text-[10px] text-dim">Vendido</p>
+            <p className="text-xl font-extrabold text-emerald-400">${ingresoUsd.toFixed(2)}</p>
+          </div>
+          <div className="rounded-2xl bg-white/5 border border-line p-3">
+            <p className="text-[10px] text-dim">Compras</p>
+            <p className="text-xl font-extrabold">{reales.length}</p>
+          </div>
+          <div className="rounded-2xl bg-white/5 border border-line p-3">
+            <p className="text-[10px] text-dim">Monedas</p>
+            <p className="text-xl font-extrabold">{monedasVendidas.toLocaleString("es-MX")}</p>
+          </div>
+        </div>
+        <p className="text-[10px] text-dim mt-2">Cada moneda vale $0.01 USD. La venta se acredita cuando la pasarela confirma el pago.</p>
+      </div>
+
+      {/* Paquetes de venta (precios fijados en el servidor) */}
+      <div className="rounded-3xl border border-line bg-surface p-4">
+        <p className="font-bold text-sm">Paquetes de Gold Coins a la venta</p>
+        <div className="grid grid-cols-3 gap-2 mt-3">
+          {[[1000, 10], [1500, 15], [2000, 20], [3000, 30], [5000, 50], [10000, 100]].map(([c, d]) => (
+            <div key={d} className="rounded-2xl border border-line bg-white/5 p-2.5 text-center">
+              <p className="text-xs font-bold">{Number(c).toLocaleString("es-MX")} 🪙</p>
+              <p className="text-[10px] text-dim">${d} USD</p>
+            </div>
+          ))}
+        </div>
+        <p className="text-[10px] text-dim mt-2">Los precios los fija el servidor para que nadie los altere. Si quieres cambiarlos, pídemelo y los ajusto.</p>
+      </div>
+
+      {/* Ideas rápidas para ganar más */}
+      <div className="rounded-3xl border border-amber-500/30 bg-amber-500/10 p-4">
+        <p className="font-bold text-sm text-amber-300">Formas de monetizar con Hey U!</p>
+        <ul className="text-[12px] text-dim mt-2 space-y-1.5">
+          <li>• Vende espacios: contacta negocios y crea su anuncio aquí mismo (abajo).</li>
+          <li>• Vende VIP: da acceso sin límite a ShaamView desde la sección ShaamView.</li>
+          <li>• Vende Gold Coins: ya tienen su tienda en el Monedero con pagos por tarjeta.</li>
+          <li>• Vende stickers destacados: aprueba borradores con IA en la sección de borradores.</li>
+        </ul>
+      </div>
+
+      {/* El creador y la lista de anuncios, reutilizados de Publicidad */}
+      <Publicidad toast={toast} />
+    </div>
+  );
+}
+
+// ============ Diagnóstico ============
+// El agente interno: prueba a Firestore, Wyless, Blynk, el monedero,
+// la publicidad, las APIs de IA y la versión instalada, y muestra
+// un semáforo por área. Se ejecuta solo al abrir la sección.
+function Diagnostico({ toast }: { toast: (m: string) => void }) {
+  const [rows, setRows] = useState<DiagRow[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [runId, setRunId] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    setBusy(true);
+    setRows(null);
+    diagRun()
+      .then((r) => { if (alive) setRows(r); })
+      .catch(() => { if (alive) { setRows([]); toast("No se pudo completar el chequeo"); } })
+      .finally(() => { if (alive) setBusy(false); });
+    return () => { alive = false; };
+  }, [runId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const errores = rows?.filter((r) => r.state === "error").length ?? 0;
+  const lentos = rows?.filter((r) => r.state === "lento").length ?? 0;
+  const ok = rows?.filter((r) => r.state === "ok").length ?? 0;
+
+  return (
+    <div className="space-y-3">
+      <div className={`rounded-3xl border p-4 ${!rows ? "border-line bg-surface" : errores > 0 ? "border-rose-500/40 bg-rose-500/10" : lentos > 0 ? "border-amber-500/40 bg-amber-500/10" : "border-emerald-500/40 bg-emerald-500/10"}`}>
+        {!rows || busy ? (
+          <p className="font-bold text-sm">Revisando toda la app... un momento.</p>
+        ) : errores > 0 ? (
+          <>
+            <p className="font-bold text-sm text-rose-400">{errores} problema{errores > 1 ? "s" : ""} necesita{errores > 1 ? "n" : ""} atención</p>
+            <p className="text-[12px] text-dim mt-1">Revisa las filas en rojo. Si es un índice de Firestore, abre el enlace que aparece en el error del navegador y dale "Crear índice".</p>
+          </>
+        ) : lentos > 0 ? (
+          <>
+            <p className="font-bold text-sm text-amber-400">Todo funciona · {lentos} área{lentos > 1 ? "s" : ""} va lenta{lentos > 1 ? "s" : ""}</p>
+            <p className="text-[12px] text-dim mt-1">Las áreas en ámbar tardaron más de 7 s. Suele arreglarse solo o creando un índice en Firestore.</p>
+          </>
+        ) : (
+          <>
+            <p className="font-bold text-sm text-emerald-400">Todo funciona · {ok} de {rows.length} áreas al 100</p>
+            <p className="text-[12px] text-dim mt-1">La red está sana: base de datos, chats, publicaciones, monedero, publicidad e IA responden bien.</p>
+          </>
+        )}
+      </div>
+
+      <button onClick={() => setRunId((v) => v + 1)} disabled={busy}
+        className="grad w-full text-white font-bold rounded-2xl py-3 text-sm disabled:opacity-60">
+        {busy ? "Revisando..." : "Volver a revisar ahora"}
+      </button>
+
+      {rows && rows.map((r) => (
+        <div key={r.name} className="rounded-3xl border border-line bg-surface p-4 flex items-center gap-3">
+          <span className={`w-3 h-3 rounded-full shrink-0 ${r.state === "ok" ? "bg-emerald-400" : r.state === "lento" ? "bg-amber-400" : "bg-rose-500"}`} />
+          <div className="flex-1 min-w-0">
+            <p className="font-semibold text-sm">{r.name}</p>
+            <p className="text-[11px] text-dim mt-0.5">{r.detail}</p>
+          </div>
+          {r.ms > 0 && <span className="text-[10px] text-dim shrink-0">{(r.ms / 1000).toFixed(1)} s</span>}
+        </div>
+      ))}
+
+      <p className="text-[10px] text-dim px-1">Este chequeo corre en tu aparato contra la red real de Hey U!: si aquí está en verde, la app funciona para tus usuarios.</p>
     </div>
   );
 }
