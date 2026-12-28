@@ -1,6 +1,6 @@
 // Service Worker de Hey U!: cache para uso offline e instalación estable
-// v21: agente de diagnóstico de la app y sección de monetización rápida en el panel · © Grupo Gold Life Int.
-const CACHE = "heyu-v21";
+// v22: micrófono para órdenes por voz en Job, Flux Studio y Orex + clip para adjuntar fotos, imágenes y archivos en Job (con visión) · © Grupo Gold Life Int.
+const CACHE = "heyu-v22";
 const CORE = ["/", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/logo-full.png", "/icons/bubble-azul.png"];
 
 self.addEventListener("message", (e) => {

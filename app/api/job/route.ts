@@ -26,12 +26,56 @@ export async function POST(req: Request) {
   try {
     const body: any = await req.json().catch(() => ({}));
     const incoming = Array.isArray(body?.messages) ? body.messages : [];
+    // Imagen adjunta (data URL) para que Job pueda VER fotos e imágenes
+    const imagenRaw = typeof body?.imagen === "string" ? body.imagen : "";
+    const imagen = imagenRaw.startsWith("data:image/") && imagenRaw.length <= 4_000_000 ? imagenRaw : "";
     const history = incoming
       .filter((m: any) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim())
       .slice(-8)
       .map((m: any) => ({ role: m.role, content: String(m.content).slice(0, 1200) }));
     if (!history.length) {
       return NextResponse.json({ error: "sin_mensaje" }, { status: 400 });
+    }
+
+    // ============ VISIÓN: Job ve la imagen adjunta ============
+    if (imagen) {
+      const ultimo = history[history.length - 1];
+      const contenido: any[] = [
+        { type: "text", text: ultimo.content || "¿Qué ves en esta imagen? Descríbela y ayuda al usuario." },
+        { type: "image_url", image_url: { url: imagen } },
+      ];
+      const messages = [
+        { role: "system", content: SYSTEM + "\n- Si te comparten una imagen: descríbela en una línea y ayuda con lo que pidan." },
+        ...history.slice(0, -1),
+        { role: ultimo.role, content: contenido },
+      ];
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 45000);
+        const r = await fetch("https://text.pollinations.ai/openai", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ messages, model: "openai", private: true }),
+          signal: ctrl.signal,
+        });
+        clearTimeout(timer);
+        if (r.ok) {
+          const raw = (await r.text()).trim();
+          let texto = raw;
+          try {
+            const j = JSON.parse(raw);
+            const c = j?.choices?.[0]?.message?.content;
+            texto = typeof c === "string" ? c : (Array.isArray(c) ? c.map((p: any) => p?.text || "").join(" ") : raw);
+          } catch { /* respuesta plana: se usa tal cual */ }
+          if (texto && !texto.includes("Free limit reached")) {
+            return NextResponse.json({ text: String(texto).slice(0, 2000) });
+          }
+        }
+      } catch { /* la visión no está disponible ahora */ }
+      // Si la visión no respondió, Job lo dice con amabilidad
+      return NextResponse.json({
+        text: "No pude ver la imagen en este momento: la IA está saturada. Inténtalo de nuevo en un minuto, o cuéntame con palabras qué contiene. 🙌",
+      });
     }
 
     const messages = [{ role: "system", content: SYSTEM }, ...history];
