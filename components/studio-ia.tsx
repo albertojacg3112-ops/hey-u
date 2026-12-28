@@ -12,6 +12,7 @@
 import React, { useEffect, useState } from "react";
 import { useStore } from "./store";
 import { Icon } from "./icons";
+import { useDictado, BotonDictado } from "./voz";
 import {
   subscribeStudioState, chargeStudioImage, publishPostCloud, addStoryCloud,
   STUDIO_FREE_TRIES, STUDIO_COST_COINS,
@@ -38,6 +39,9 @@ export function StudioIA({ onClose }: { onClose: () => void }) {
   const [charged, setCharged] = useState<"free" | "paid" | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [retries, setRetries] = useState(0);
+
+  // Dictado por voz: la idea se escribe sola mientras hablas
+  const { escuchando, toggle: toggleDictado } = useDictado((t) => setPrompt(t));
 
   useEffect(() => {
     if (!authUid) { setFreeUsed(0); return () => {}; }
@@ -148,10 +152,16 @@ export function StudioIA({ onClose }: { onClose: () => void }) {
       <div className="flex-1 overflow-y-auto max-w-[560px] w-full mx-auto p-4 space-y-4">
         <div className="rounded-3xl border border-line bg-surface p-4">
           <p className="text-xs font-bold mb-2">¿Qué imagen creamos hoy?</p>
-          <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Ej: un cuervo dorado volando sobre una ciudad de noche"
-            rows={3} maxLength={300}
-            className="w-full bg-white/5 border border-line rounded-2xl px-4 py-3 text-sm outline-none focus:border-[var(--accent)] resize-none" />
+          <div className="relative">
+            <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)}
+              placeholder="Ej: un cuervo dorado volando sobre una ciudad de noche"
+              rows={3} maxLength={300}
+              className="w-full bg-white/5 border border-line rounded-2xl px-4 py-3 pr-14 text-sm outline-none focus:border-[var(--accent)] resize-none" />
+            <div className="absolute top-2.5 right-2.5">
+              <BotonDictado onTexto={(t) => setPrompt(t)} vivo={escuchando} alTocar={toggleDictado} />
+            </div>
+          </div>
+          {escuchando && <p className="text-[10px] text-rose-400 mt-1 font-bold">Escuchando… di tu idea y la IA la dibuja</p>}
           <div className="flex flex-wrap gap-2 mt-3">
             {IDEAS.slice(0, 4).map((idea) => (
               <button key={idea} onClick={() => setPrompt(idea)}

@@ -11,6 +11,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "./store";
 import { Icon } from "./icons";
+import { useDictado, BotonDictado } from "./voz";
 import { subscribeMusic, publishPostCloud, type MusicTrack } from "./cloud";
 import { uploadRecordedBlob } from "./storage";
 
@@ -38,6 +39,10 @@ type Scene = { url: string | null; status: "wait" | "loading" | "ok" | "fail" };
 export function OrexSheet({ onClose }: { onClose: () => void }) {
   const { authUid, s, toast } = useStore();
   const [prompt, setPrompt] = useState("");
+
+  // Dictado por voz: la idea se escribe sola mientras hablas
+  const { escuchando, toggle: toggleDictado } = useDictado((t) => setPrompt(t));
+
   const [count, setCount] = useState(4);
   const [scenes, setScenes] = useState<Scene[]>([]);
   const [music, setMusic] = useState<MusicTrack | null>(null);
@@ -243,10 +248,16 @@ export function OrexSheet({ onClose }: { onClose: () => void }) {
         {/* Idea */}
         <div className="rounded-3xl border border-line bg-surface p-4">
           <p className="text-xs font-bold mb-2">¿Qué video creamos hoy?</p>
-          <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Ej: un viaje al amanecer por la costa con olas doradas"
-            rows={3} maxLength={300}
-            className="w-full bg-white/5 border border-line rounded-2xl px-4 py-3 text-sm outline-none focus:border-[var(--accent)] resize-none" />
+          <div className="relative">
+            <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)}
+              placeholder="Ej: un viaje al amanecer por la costa con olas doradas"
+              rows={3} maxLength={300}
+              className="w-full bg-white/5 border border-line rounded-2xl px-4 py-3 pr-14 text-sm outline-none focus:border-[var(--accent)] resize-none" />
+            <div className="absolute top-2.5 right-2.5">
+              <BotonDictado onTexto={(t) => setPrompt(t)} vivo={escuchando} alTocar={toggleDictado} />
+            </div>
+          </div>
+          {escuchando && <p className="text-[10px] text-rose-400 mt-1 font-bold">Escuchando… di tu idea y la IA monta el video</p>}
           <div className="flex flex-wrap gap-2 mt-3">
             {IDEAS.slice(0, 2).map((idea) => (
               <button key={idea} onClick={() => setPrompt(idea)}

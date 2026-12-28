@@ -10,10 +10,13 @@
 // ============================================================
 import React, { useEffect, useRef, useState } from "react";
 import { Icon } from "./icons";
+import { useStore } from "./store";
+import { useDictado, BotonDictado } from "./voz";
 
 interface JobMsg {
   role: "user" | "assistant";
   content: string;
+  imagen?: string;   // miniatura de la imagen adjunta (solo de esta sesión)
 }
 
 const STORE_KEY = "heyu-job-chat-v1";
@@ -34,6 +37,36 @@ function loadChat(): JobMsg[] {
     const list = raw ? JSON.parse(raw) : [];
     return Array.isArray(list) ? list.slice(-40) : [];
   } catch { return []; }
+}
+
+// Tipos de archivo que Job puede leer como texto
+const TEXTO_OK = /\.(txt|md|csv|json|srt|vtt|log|ts|tsx|js|jsx|html|css)$/i;
+const TEXTO_MAX = 4000; // caracteres que Job lee de un archivo
+
+// Comprime la foto o imagen elegida para que Job la reciba rápida
+function comprimirImagen(file: File, maxLado = 1024): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const escala = Math.min(1, maxLado / Math.max(img.width || 1, img.height || 1));
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round((img.width || maxLado) * escala));
+        c.height = Math.max(1, Math.round((img.height || maxLado) * escala));
+        const ctx = c.getContext("2d");
+        if (!ctx) throw new Error("sin_lienzo");
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+        resolve(c.toDataURL("image/jpeg", 0.82));
+      } catch (e) {
+        reject(e);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("imagen_invalida")); };
+    img.src = url;
+  });
 }
 
 // Personalidad de Job: se incluye en cada pregunta para que responda
@@ -75,7 +108,24 @@ async function pollinationsGet(prompt: string): Promise<string> {
   return "";
 }
 
-async function askJob(history: JobMsg[], question: string): Promise<string> {
+async function askJob(history: JobMsg[], question: string, imagen?: string): Promise<string> {
+  // Si la pregunta lleva imagen, Job la VE: va directo al servidor (visión)
+  if (imagen) {
+    try {
+      const r = await fetch("/api/job", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: [...history, { role: "user", content: question }].slice(-8),
+          imagen,
+        }),
+      });
+      const d = await r.json();
+      if (r.ok && d?.text) return String(d.text);
+    } catch { /* */ }
+    return "No pude ver la imagen en este momento: la IA está saturada. Inténtalo de nuevo en un minuto, o cuéntame con palabras qué contiene. 🙌";
+  }
+
   const convo = history
     .slice(-6)
     .map((m) => `${m.role === "user" ? "Usuario" : "Job"}: ${m.content.slice(0, 300)}`)
@@ -156,10 +206,27 @@ export function JobSheet({ onClose }: { onClose: () => void }) {
   const [thinking, setThinking] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const { toast } = useStore();
 
-  // Guardar la conversación en el dispositivo
+  // Adjuntos: fotos, imágenes y archivos de texto que Job puede ver o leer
+  const [adjunto, setAdjunto] = useState<
+    | { tipo: "imagen"; dataUrl: string; nombre: string }
+    | { tipo: "texto"; nombre: string; contenido: string }
+    | null
+  >(null);
+  const [procesandoAdj, setProcesandoAdj] = useState(false);
+  const clipRef = useRef<HTMLInputElement | null>(null);
+
+  // Dictado por voz: tu orden se escribe sola mientras hablas
+  const { escuchando, toggle: toggleDictado } = useDictado((t) => setInput(t));
+
+  // Guardar la conversación en el dispositivo (las imágenes no se guardan:
+  // solo viven en esta sesión para no llenar la memoria del teléfono)
   useEffect(() => {
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(msgs.slice(-40))); } catch { /* */ }
+    try {
+      const plano = msgs.slice(-40).map((m) => ({ role: m.role, content: m.content }));
+      localStorage.setItem(STORE_KEY, JSON.stringify(plano));
+    } catch { /* */ }
   }, [msgs]);
 
   // Bajar al último mensaje
@@ -167,15 +234,45 @@ export function JobSheet({ onClose }: { onClose: () => void }) {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: "smooth" });
   }, [msgs, thinking]);
 
+  // Elegir foto, imagen o archivo para adjuntar
+  const elegirAdjunto = async (f?: File) => {
+    if (!f) return;
+    setProcesandoAdj(true);
+    try {
+      if (f.type.startsWith("image/")) {
+        const dataUrl = await comprimirImagen(f);
+        setAdjunto({ tipo: "imagen", dataUrl, nombre: f.name });
+      } else if (TEXTO_OK.test(f.name)) {
+        const contenido = (await f.text()).slice(0, TEXTO_MAX);
+        setAdjunto({ tipo: "texto", nombre: f.name, contenido });
+      } else {
+        toast("Ese tipo de archivo todavía no se puede leer; prueba con una foto, imagen o archivo de texto");
+      }
+    } catch {
+      toast("No pude abrir el archivo; inténtalo con otra foto o imagen");
+    } finally {
+      setProcesandoAdj(false);
+    }
+  };
+
   const send = async (raw?: string) => {
     const text = (raw ?? input).trim();
-    if (!text || thinking) return;
+    if ((!text && !adjunto) || thinking) return;
+    const adj = adjunto;
+    // Si es un archivo de texto, Job lee su contenido al responder
+    const pregunta = adj?.tipo === "texto"
+      ? `${text || `Revisa el archivo ${adj.nombre}`}\n\n[Archivo ${adj.nombre}]\n${adj.contenido}`
+      : text || (adj?.tipo === "imagen" ? "¿Qué ves en esta imagen? Descríbela y dime cómo la uso en Hey U!" : "");
     setInput("");
-    const next: JobMsg[] = [...msgs, { role: "user", content: text }];
+    setAdjunto(null);
+    const msgUser: JobMsg = adj?.tipo === "imagen"
+      ? { role: "user", content: pregunta, imagen: adj.dataUrl }
+      : { role: "user", content: pregunta };
+    const next: JobMsg[] = [...msgs, msgUser];
     setMsgs(next);
     setThinking(true);
     try {
-      const answer = await askJob(msgs, text);
+      const answer = await askJob(msgs, pregunta, adj?.tipo === "imagen" ? adj.dataUrl : undefined);
       setMsgs((cur) => [...cur, { role: "assistant", content: answer }]);
     } catch {
       setMsgs((cur) => [...cur, {
@@ -215,8 +312,8 @@ export function JobSheet({ onClose }: { onClose: () => void }) {
               <span className="inline-grid place-items-center w-14 h-14 rounded-3xl grad text-white text-2xl"><Icon name="sparkle" size={24} /></span>
               <p className="font-bold mt-3">¡Hola! Soy Job 👋</p>
               <p className="text-[12px] text-dim mt-1 leading-relaxed">
-                Tu inteligencia artificial dentro de Hey U!. Pídeme ideas para publicar, textos para tus fotos,
-                guiones para tus videos o consejos para crecer y ganar Gold Coins.
+                Tu inteligencia artificial dentro de Hey U!. Pídeme ideas, textos y guiones con el micrófono,
+                por escrito o enviándome una foto o archivo: yo los veo y los leo, y te ayudo a crecer y ganar Gold Coins.
               </p>
             </div>
             <div className="grid grid-cols-1 gap-2 pt-1">
@@ -237,6 +334,7 @@ export function JobSheet({ onClose }: { onClose: () => void }) {
             <div className={`max-w-[85%] rounded-3xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap ${
               m.role === "user" ? "grad text-white rounded-br-lg" : "bg-surface border border-line rounded-bl-lg"
             }`}>
+              {m.imagen && <img src={m.imagen} alt="Imagen que compartiste con Job" className="rounded-2xl mb-1.5 max-h-56 w-auto" />}
               {m.content}
             </div>
           </div>
@@ -258,12 +356,39 @@ export function JobSheet({ onClose }: { onClose: () => void }) {
 
       <div className="border-t border-line bg-[var(--bg)] px-3 pt-2.5 pb-[max(env(safe-area-inset-bottom),12px)]">
         <div className="max-w-[560px] w-full mx-auto">
-          <div className="flex items-center gap-2 bg-surface border border-line rounded-full pl-4 pr-1.5 py-1.5">
+          {adjunto && (
+            <div className="flex items-center gap-2 mb-2 px-1">
+              {adjunto.tipo === "imagen" ? (
+                <img src={adjunto.dataUrl} alt="Vista previa del adjunto" className="w-11 h-11 rounded-xl object-cover border border-line" />
+              ) : (
+                <span className="w-11 h-11 rounded-xl bg-white/10 border border-line grid place-items-center shrink-0"><Icon name="file" size={18} /></span>
+              )}
+              <div className="flex-1 min-w-0">
+                <p className="text-[11px] font-bold truncate">{adjunto.tipo === "imagen" ? (adjunto.nombre || "Foto o imagen") : adjunto.nombre}</p>
+                <p className="text-[9px] text-dim">{adjunto.tipo === "imagen" ? "Job verá esta imagen al enviar" : "Job leerá este archivo al enviar"}</p>
+              </div>
+              <button onClick={() => setAdjunto(null)} className="p-1.5 rounded-full bg-white/10 hover:bg-white/15 transition" aria-label="Quitar adjunto">
+                <Icon name="x" size={14} />
+              </button>
+            </div>
+          )}
+          <div className="flex items-center gap-1.5 bg-surface border border-line rounded-full pl-2 pr-1.5 py-1.5">
+            {/* Clip: adjuntar fotos, imágenes y archivos */}
+            <button onClick={() => clipRef.current?.click()} disabled={thinking || procesandoAdj}
+              className="w-10 h-10 rounded-full grid place-items-center text-dim hover:text-ink hover:bg-white/10 transition shrink-0 disabled:opacity-40"
+              aria-label="Adjuntar foto, imagen o archivo" title="Adjuntar foto, imagen o archivo">
+              <Icon name="clip" size={18} />
+            </button>
+            <input ref={clipRef} type="file" className="hidden"
+              accept="image/*,.txt,.md,.csv,.json,.srt,.vtt,.log,.html,.css,.js,.ts"
+              onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; void elegirAdjunto(f); }} />
             <input ref={inputRef} value={input} onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }}
-              placeholder="Pregúntale algo a Job…" maxLength={500}
-              className="flex-1 bg-transparent outline-none text-sm py-2 placeholder:text-dim" />
-            <button onClick={() => void send()} disabled={thinking || !input.trim()}
+              placeholder={adjunto?.tipo === "imagen" ? "¿Qué quieres que haga con la imagen?" : "Habla con Job: micrófono, texto o adjuntos…"}
+              maxLength={500}
+              className="flex-1 bg-transparent outline-none text-sm py-2 min-w-0 placeholder:text-dim" />
+            <BotonDictado onTexto={(t) => setInput(t)} vivo={escuchando} alTocar={toggleDictado} />
+            <button onClick={() => void send()} disabled={thinking || (!input.trim() && !adjunto)}
               className="w-10 h-10 rounded-full grad grid place-items-center text-white shrink-0 disabled:opacity-40 active:scale-90 transition"
               aria-label="Enviar"><Icon name="send" size={17} /></button>
           </div>
