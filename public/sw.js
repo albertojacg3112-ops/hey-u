@@ -1,6 +1,6 @@
 // Service Worker de Hey U!: cache para uso offline e instalación estable
-// v20: firma "Gold Life Int. by Alberto Campos" en el splash de entrada · © Grupo Gold Life Int.
-const CACHE = "heyu-v20";
+// v21: agente de diagnóstico de la app y sección de monetización rápida en el panel · © Grupo Gold Life Int.
+const CACHE = "heyu-v21";
 const CORE = ["/", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/logo-full.png", "/icons/bubble-azul.png"];
 
 self.addEventListener("message", (e) => {
