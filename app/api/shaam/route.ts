@@ -111,7 +111,9 @@ export async function POST(req: Request) {
   try {
     const body: any = await req.json().catch(() => ({}));
     const mode = body?.mode === "continue" ? "continue" : "create";
-    const prompt = String(body?.prompt || "").trim().slice(0, 600);
+    // Aceptamos prompts largos (más de 8000 letras) porque los creadores
+    // pegan guiones completos; tope de 12000 por seguridad.
+    const prompt = String(body?.prompt || "").trim().slice(0, 12000);
     const kids = !!body?.kids;
     const story = body?.story && typeof body.story === "object" ? body.story : null;
 
