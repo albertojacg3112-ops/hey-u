@@ -20,13 +20,25 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
     }
 
-    // Lista de campos que un usuario puede tocar en SU propio perfil.
+    // Lista de claves que un usuario puede tocar en SU propio perfil.
     // La lista de claves permitidas evita que alguien se asigne roles.
     function ownProfileKeys() {
       return ['uid', 'name', 'handle', 'grad', 'inviteCode', 'email', 'phone', 'bio', 'photo',
               'createdAt', 'lastSeen', 'updatedAt', 'discoverOn',
-              'goldCoins', 'goldCoinsGifted', 'ravenFreeUsed', 'shaamFreeUsed',
+              'goldCoins', 'goldCoinsGifted', 'ravenFreeUsed', 'shaamFreeUsed', 'shaamFreeDay',
               'giftsSentCoins', 'giftsReceivedCoins', 'platformShareCoins', 'salesCount'];
+    }
+
+    // Usuarios de promoción: perfiles SIN cuenta que solo el administrador
+    // crea para publicar contenido de muestra con nombres reales.
+    function promoCreate() {
+      return isAdmin() && request.resource.data.get('promo', false) == true;
+    }
+    function promoDoc() {
+      return isAdmin() && resource.data.get('promo', false) == true;
+    }
+    function promoRestore() {
+      return isAdmin() && request.resource.data.get('restaurada', false) == true;
     }
 
     // Perfiles de usuario: cualquier usuario autenticado puede verlos;
@@ -36,9 +48,10 @@ service cloud.firestore {
     match /users/{userId} {
       allow read: if signedIn();
       allow create: if signedIn()
-        && request.auth.uid == userId
-        && (request.resource.data.get('role', 'x') != 'admin'
-            || request.auth.token.email == 'heyu.redsocial@gmail.com');
+        && ((request.auth.uid == userId
+             && (request.resource.data.get('role', 'x') != 'admin'
+                 || request.auth.token.email == 'heyu.redsocial@gmail.com'))
+            || promoCreate());
       allow update: if signedIn()
         && (request.auth.uid == userId
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(ownProfileKeys())
@@ -46,15 +59,18 @@ service cloud.firestore {
                 || request.auth.token.email == 'heyu.redsocial@gmail.com')
             || (isAdmin()
                 && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['salesCount', 'updatedAt', 'role', 'goldCoins', 'goldCoinsGifted', 'giftsReceivedCoins', 'giftsSentCoins', 'banned', 'shaamAccess', 'shaamFreeUsed'])));
-      allow delete: if signedIn() && request.auth.uid == userId;
+      allow delete: if signedIn()
+        && (request.auth.uid == userId || promoDoc());
 
       // Lista de amigos: el dueño la administra; otros solo pueden
       // AGREGARSE A SÍ MISMOS (así conecta una invitación aceptada).
+      // El admin conecta perfiles de promoción con cualquier persona.
       match /contacts/{contactId} {
         allow read: if signedIn() && request.auth.uid == userId;
         allow create, update: if signedIn()
           && (request.auth.uid == userId
-              || request.resource.data.uid == request.auth.uid);
+              || request.resource.data.uid == request.auth.uid
+              || isAdmin());
         allow delete: if signedIn()
           && (request.auth.uid == userId || resource.data.uid == request.auth.uid);
       }
@@ -72,34 +88,50 @@ service cloud.firestore {
 
     // Chats: solo los miembros leen; crear exige ser miembro;
     // los mensajes se crean solo con tu propio uid como remitente.
+    // El ADMIN escribe los avisos de moderación desde el chat oficial
+    // (heyu-oficial) y gestiona conversaciones de promoción.
     match /chats/{chatId} {
       allow read, update: if signedIn()
-        && request.auth.uid in resource.data.members;
+        && (request.auth.uid in resource.data.members || isAdmin());
       allow create: if signedIn()
-        && request.auth.uid in request.resource.data.members;
+        && (request.auth.uid in request.resource.data.members || isAdmin());
       allow delete: if false;
 
       match /messages/{msgId} {
         allow read: if signedIn();
-        allow create: if signedIn() && request.resource.data.from == request.auth.uid;
+        allow create: if signedIn()
+          && (request.resource.data.from == request.auth.uid
+              // Aviso de moderación desde el chat oficial de Hey U!
+              || (isAdmin() && request.resource.data.from == 'heyu-oficial')
+              // Publicaciones del dueño actuando como usuario de promoción
+              || (isAdmin() && request.resource.data.get('promo', false) == true));
         // El autor edita SOLO el texto (marca "edited") y borra sus mensajes.
         // CUALQUIER MIEMBRO del chat puede reaccionar, pero SOLO tocando "reaction".
+        // El estado del aviso (avisoEstado) lo actualiza el autor del chat
+        // o el administrador (verificación de la publicación borrada).
         allow update: if signedIn() && (
           (resource.data.from == request.auth.uid
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["text", "edited"]))
           || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(["reaction"])
               && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.members)
+          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(["avisoEstado"])
+              && (isAdmin()
+                  || request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.members))
         );
-        allow delete: if signedIn() && resource.data.from == request.auth.uid;
+        allow delete: if signedIn()
+          && (resource.data.from == request.auth.uid
+              || (isAdmin() && resource.data.from == 'heyu-oficial'));
       }
     }
 
     // Publicaciones del feed: todos leen; el autor edita/borra;
     // los likes y el contador de comentarios puede actualizarlos cualquier usuario.
-    // El ADMINISTRADOR puede borrar publicaciones que rompan las normas.
+    // El ADMINISTRADOR puede borrar publicaciones que rompan las normas,
+    // publicar como usuario de promoción y restaurar tras una verificación.
     match /posts/{postId} {
       allow read: if signedIn();
-      allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
+      allow create: if signedIn()
+        && (request.resource.data.uid == request.auth.uid || promoCreate() || promoRestore());
       allow update: if signedIn()
         && (resource.data.uid == request.auth.uid
             || request.resource.data.diff(resource.data).affectedKeys()
@@ -109,50 +141,60 @@ service cloud.firestore {
 
       match /comments/{commentId} {
         allow read: if signedIn();
-        allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
+        allow create: if signedIn()
+          && (request.resource.data.uid == request.auth.uid || promoCreate());
         // El autor puede corregir el texto de su comentario (marca "edited")
         allow update: if signedIn()
           && resource.data.uid == request.auth.uid
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["text", "edited"]);
-        allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+        allow delete: if signedIn()
+          && (resource.data.uid == request.auth.uid || isAdmin());
       }
     }
 
     // Historias de 24 h: todos leen; el dueño crea/edita/borra;
     // "visto por" (seenBy) lo marca cualquier usuario firmado.
+    // El admin publica como promoción, borra por moderación y restaura.
     match /stories/{storyId} {
       allow read: if signedIn();
-      allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
+      allow create: if signedIn()
+        && (request.resource.data.uid == request.auth.uid || promoCreate() || promoRestore());
       allow update: if signedIn()
         && (resource.data.uid == request.auth.uid
             || request.resource.data.diff(resource.data).affectedKeys().hasOnly(["seenBy"]));
-      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+      allow delete: if signedIn()
+        && (resource.data.uid == request.auth.uid || isAdmin());
     }
 
     // Canales: todos los usuarios leen y se unen; el dueño edita/borra.
+    // El admin crea canales de promoción y modera sus publicaciones.
     match /channels/{channelId} {
       allow read: if signedIn();
-      allow create: if signedIn() && request.resource.data.ownerId == request.auth.uid;
+      allow create: if signedIn()
+        && (request.resource.data.ownerId == request.auth.uid || promoCreate());
       // Join/leave (members, membersCount) y likes del directo (live.likes)
       // lo actualiza cualquiera firmado; el resto del doc solo el dueño.
       allow update: if signedIn()
         && (resource.data.ownerId == request.auth.uid
             || request.resource.data.diff(resource.data).affectedKeys()
                  .hasOnly(["members", "membersCount", "live.viewers", "live.likes"]));
-      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+      allow delete: if signedIn()
+        && (resource.data.ownerId == request.auth.uid || isAdmin());
 
       // Publicaciones del canal (texto, fotos, videos, archivos, links):
-      // el autor edita solo el texto; borrar puede el AUTOR (las suyas)
-      // y también el DUEÑO del canal (moderar cualquier publicación).
+      // el autor edita solo el texto; borrar puede el AUTOR (las suyas),
+      // el DUEÑO del canal (moderar cualquier publicación) y el ADMIN.
       match /messages/{msgId} {
         allow read: if signedIn();
-        allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
+        allow create: if signedIn()
+          && (request.resource.data.uid == request.auth.uid || promoCreate() || promoRestore());
         allow update: if signedIn()
           && resource.data.uid == request.auth.uid
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["text", "edited"]);
         allow delete: if signedIn()
           && (resource.data.uid == request.auth.uid
-              || get(/databases/$(database)/documents/channels/$(channelId)).data.ownerId == request.auth.uid);
+              || get(/databases/$(database)/documents/channels/$(channelId)).data.ownerId == request.auth.uid
+              || isAdmin());
       }
 
       // Catálogo de productos: todos leen; solo el dueño del canal escribe.
@@ -263,17 +305,22 @@ service cloud.firestore {
     // Medios (fotos, videos, notas de voz, archivos, fotos de productos):
     // guardados DENTRO de Firestore como base64 — plan gratuito, sin Storage.
     // Pequeño: media/{id}.inline · Grande: media/{id} + media/{id}/chunks/{i}
+    // El admin sube medios como usuario de promoción y limpia al retirarlo.
     match /media/{mediaId} {
       allow read: if signedIn();
-      allow create: if signedIn() && request.resource.data.owner == request.auth.uid;
-      allow update: if signedIn() && resource.data.owner == request.auth.uid;
-      allow delete: if signedIn() && resource.data.owner == request.auth.uid;
+      allow create: if signedIn()
+        && (request.resource.data.owner == request.auth.uid || promoCreate());
+      allow update: if signedIn()
+        && (resource.data.owner == request.auth.uid || promoDoc());
+      allow delete: if signedIn()
+        && (resource.data.owner == request.auth.uid || promoDoc());
 
       match /chunks/{chunkId} {
         allow read: if signedIn();
         allow create, update: if signedIn()
-          && request.resource.data.owner == request.auth.uid;
-        allow delete: if signedIn() && resource.data.owner == request.auth.uid;
+          && (request.resource.data.owner == request.auth.uid || promoCreate());
+        allow delete: if signedIn()
+          && (resource.data.owner == request.auth.uid || promoDoc());
       }
     }
 
@@ -284,17 +331,19 @@ service cloud.firestore {
       // Todos los usuarios firmados pueden ver la tienda (los packs
       // no son datos sensibles: nombre, stickers y precio).
       allow read: if signedIn();
-      // Crear/actualizar: solo el dueño; precio válido (0 o 1.50–2.50)
+      // Crear/actualizar: solo el dueño (o el admin publicando como
+      // usuario de promoción); precio válido (0 o 1.50–2.50)
       // y máximo 30 stickers por pack.
       allow create, update: if signedIn()
-        && request.resource.data.ownerId == request.auth.uid
+        && (request.resource.data.ownerId == request.auth.uid || promoCreate())
         && (request.resource.data.price == 0
             || (request.resource.data.price >= 1.5 && request.resource.data.price <= 2.5))
         && request.resource.data.items.size() <= 30
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
         && request.resource.data.name.size() <= 40;
-      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+      allow delete: if signedIn()
+        && (resource.data.ownerId == request.auth.uid || promoDoc());
     }
 
     // Compras de packs: el documento se llama "{uidComprador}_{packId}"
@@ -333,7 +382,7 @@ service cloud.firestore {
     match /goldLedger/{ledgerId} {
       allow read: if signedIn();
       allow create: if signedIn()
-        && request.resource.data.fromUid == request.auth.uid
+        && (request.resource.data.fromUid == request.auth.uid || promoCreate())
         && request.resource.data.toUid is string
         && request.resource.data.toUid != request.resource.data.fromUid
         && request.resource.data.coins is number && request.resource.data.coins >= 0
@@ -434,11 +483,28 @@ service cloud.firestore {
     match /shaamStories/{storyId} {
       allow read: if signedIn();
       allow create: if signedIn()
-        && request.resource.data.uid == request.auth.uid
+        && (request.resource.data.uid == request.auth.uid || promoCreate())
         && request.resource.data.chapters.size() <= 30
         && request.resource.data.characters.size() <= 4;
       allow update, delete: if signedIn()
         && (resource.data.uid == request.auth.uid || isAdmin());
+    }
+
+    // Revisiones de moderación: cuando el dueño borra una publicación que
+    // rompe las reglas se guarda AQUÍ completa por si acaso. El autor solo
+    // puede leer SU revisión y marcarla "en_verificacion" (pedir revisión);
+    // el dueño la restaura o confirma el borrado.
+    match /revisiones/{revId} {
+      allow read: if signedIn()
+        && (isAdmin() || resource.data.uid == request.auth.uid);
+      allow create: if isAdmin();
+      allow update: if isAdmin()
+        || (signedIn()
+            && resource.data.uid == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['estado'])
+            && request.resource.data.estado == 'en_verificacion'
+            && resource.data.estado == 'borrado');
+      allow delete: if isAdmin();
     }
 
     // Configuración global de la app (ShaamView activa/privada,
