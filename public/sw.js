@@ -1,6 +1,6 @@
 // Service Worker de Hey U!: cache para uso offline e instalación estable
-// v23: ShaamView con 3 creaciones gratis CADA DÍA (hasta nueva orden) y prompts largos de más de 8000 letras · © Grupo Gold Life Int.
-const CACHE = "heyu-v24";
+// v26: Usuarios de promoción · Publicidad por sección · Moderación con aviso y verificación · Muestras controlables · © Grupo Gold Life Int.
+const CACHE = "heyu-v26";
 const CORE = ["/", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/logo-full.png", "/icons/bubble-azul.png"];
 
 self.addEventListener("message", (e) => {
@@ -33,6 +33,7 @@ self.addEventListener("fetch", (e) => {
     url.pathname.startsWith("/icons") ||
     url.pathname.startsWith("/stickers") ||
     url.pathname.startsWith("/seed") ||
+    url.pathname.startsWith("/shaam-muestras") ||
     url.pathname === "/manifest.json";
   if (isStatic) {
     e.respondWith(
