@@ -778,6 +778,31 @@ export async function toggleJoinChannelCloud(channelId: ID, myUid: ID, join: boo
   });
 }
 
+// Elimina un canal POR COMPLETO (solo el dueño puede; Firestore lo valida):
+// primero sus publicaciones (con la foto/video/archivo del almacenamiento),
+// luego los productos del catálogo (con su foto) y al final el canal.
+export async function deleteChannelCloud(channelId: ID): Promise<void> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  const { deleteMedia } = await import("./storage");
+  try {
+    const ms = await getDocs(query(collection(f.db, "channels", channelId, "messages"), limit(300)));
+    for (const d of ms.docs) {
+      const media = d.data()?.media as string | undefined;
+      if (media) void deleteMedia(media);
+      try { await deleteDoc(d.ref); } catch { /* seguimos con el resto */ }
+    }
+  } catch { /* mejor esfuerzo */ }
+  try {
+    const ps = await getDocs(query(collection(f.db, "channels", channelId, "products"), limit(150)));
+    for (const d of ps.docs) {
+      const img = d.data()?.image as string | undefined;
+      if (img) void deleteMedia(img);
+      try { await deleteDoc(d.ref); } catch { /* */ }
+    }
+  } catch { /* mejor esfuerzo */ }
+  await deleteDoc(doc(f.db, "channels", channelId));
+}
+
 export interface ChannelMsg {
   id: string;
   uid: string;

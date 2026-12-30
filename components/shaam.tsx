@@ -172,19 +172,24 @@ function buildTask(mode: "create" | "continue", prompt: string, kids: boolean, s
 
 // Pide la biblia: primero DESDE EL DISPOSITIVO (cuota propia del usuario)
 // y si falla, por el servidor de Hey U! (que espera y reintenta solo).
+// IMPORTANTE: los pedidos LARGOS (guiones pegados de más de ~2800 letras)
+// van DIRECTO al servidor, porque el servicio del teléfono corta el texto
+// y así el prompt llegaría incompleto (el servidor acepta hasta 12000).
 async function askBible(mode: "create" | "continue", prompt: string, kids: boolean, story?: {
   title?: string; world?: string; genre?: string; characters?: ShamCharacter[];
   chapters?: { number: number; title: string; hook?: string; panels?: { narration: string }[] }[];
   nextNumber?: number;
 }): Promise<ShamBible | null> {
   const task = buildTask(mode, prompt, kids, story);
-  try {
-    const raw = await shaamTextDevice(task);
-    if (raw) {
-      const n = normalizeLoose(extractJsonLoose(raw), mode === "continue" ? Math.round(Number(story?.nextNumber) || 2) : 1);
-      if (n) return n;
-    }
-  } catch { /* vía 2 */ }
+  if (task.length <= 2800) {
+    try {
+      const raw = await shaamTextDevice(task);
+      if (raw) {
+        const n = normalizeLoose(extractJsonLoose(raw), mode === "continue" ? Math.round(Number(story?.nextNumber) || 2) : 1);
+        if (n) return n;
+      }
+    } catch { /* vía 2 */ }
+  }
   try {
     const r = await fetch("/api/shaam", {
       method: "POST",

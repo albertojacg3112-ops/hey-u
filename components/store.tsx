@@ -111,8 +111,9 @@ interface StoreCtx {
   createChannel: (name: string, description: string) => Promise<ID>;
   toggleJoinChannel: (id: ID) => void;
   postToChannel: (channelId: ID, data: { text: string; kind?: "text" | "image" | "video" | "file" | "link" | "product"; media?: string; file?: { name: string; size: string; mime: string }; link?: { url: string; title: string; desc?: string; image?: string }; productId?: string }) => Promise<void>;
-  deleteChannelPost: (channelId: ID, msgId: ID) => Promise<void>;
+  deleteChannelPost: (channelId: ID, msgId: ID, media?: string) => Promise<void>;
   editChannelPost: (channelId: ID, msgId: ID, text: string) => Promise<void>;
+  deleteChannel: (id: ID) => Promise<void>;
   // ventas
   setMarketingOptIn: (v: boolean) => void;
   resetApp: () => void;
@@ -566,10 +567,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     await cloud.postToChannelCloud(channelId, authUid, s.me.name || "Usuario", s.me.grad, data);
   }, [authUid, s]);
 
-  const deleteChannelPost = useCallback(async (channelId: ID, msgId: ID) => {
-    if (authUid) await cloud.deleteChannelMsgCloud(channelId, msgId);
+  const deleteChannelPost = useCallback(async (channelId: ID, msgId: ID, media?: string) => {
+    // Borra también el archivo adjunto (foto/video/archivo) para que la
+    // publicación desaparezca POR COMPLETO, hasta el último byte.
+    if (media) void deleteMedia(media);
+    if (authUid) await cloud.deleteChannelMsgCloud(channelId, msgId, media);
     toast("Publicación eliminada");
   }, [authUid, toast]);
+
+  // Elimina el canal entero (solo el dueño): publicaciones, catálogo y canal.
+  const deleteChannel = useCallback(async (id: ID) => {
+    patchS((prev) => ({ ...prev, channels: prev.channels.filter((c) => c.id !== id) }));
+    if (authUid) await cloud.deleteChannelCloud(id);
+    toast("Canal eliminado con todo su contenido");
+  }, [authUid, patchS, toast]);
 
   const editChannelPost = useCallback(async (channelId: ID, msgId: ID, text: string) => {
     if (authUid) await cloud.editChannelMsgCloud(channelId, msgId, text);
@@ -819,7 +830,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     sendMessage, markRead, reactMsg, deleteMsg, editMsg, createGroup,
     publishPost, likePost, addComment, loadComments, deletePost, editPost, deleteComment, editComment,
     addStoryItem, markStorySeen, deleteStoryItem, editStoryText,
-    createChannel, toggleJoinChannel, postToChannel, deleteChannelPost, editChannelPost,
+    createChannel, toggleJoinChannel, postToChannel, deleteChannelPost, editChannelPost, deleteChannel,
     resetApp,
     } as StoreCtx;
   }, [
@@ -831,7 +842,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     contactById, chatTitle, chatOfContact, sendMessage, markRead, reactMsg, deleteMsg, editMsg, createGroup,
     publishPost, likePost, addComment, loadComments, deletePost, editPost, deleteComment, editComment,
     addStoryItem, markStorySeen, deleteStoryItem, editStoryText,
-    createChannel, toggleJoinChannel, postToChannel, deleteChannelPost, editChannelPost,
+    createChannel, toggleJoinChannel, postToChannel, deleteChannelPost, editChannelPost, deleteChannel,
     openCamera, closeCamera,
   ]);
 

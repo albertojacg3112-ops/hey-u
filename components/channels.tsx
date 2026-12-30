@@ -70,32 +70,54 @@ export function ChannelsTab() {
   );
 }
 
+// ============ Tarjeta de canal (press largo = opciones) ============
 function ChannelCard({ channel, onOpen }: { channel: any; onOpen: () => void }) {
-  const { toggleJoinChannel, toast } = useStore();
+  const { authUid, toggleJoinChannel, deleteChannel, toast } = useStore();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmDel, setConfirmDel] = useState(false);
+  const isOwner = !!authUid && channel.ownerId === authUid;
   const lastContent = (channel as any).lastContent || channel.description || "Canal nuevo";
+  // Press largo (o doble clic / clic derecho): abre el menú del canal.
+  // Así puedes eliminarlo si te equivocaste, sin entrar al canal.
+  const press = useLongPress(() => setMenuOpen(true));
+  const menuActions: MenuAction[] = [
+    ...(isOwner ? [{ icon: "trash" as const, label: "Eliminar canal", danger: true, onClick: () => setConfirmDel(true) }] : []),
+    ...(channel.joined && !isOwner ? [{ icon: "right" as const, label: "Salir del canal", onClick: () => { toggleJoinChannel(channel.id); toast(`Saliste de ${channel.name}`); } }] : []),
+    ...(!channel.joined ? [{ icon: "plus" as const, label: "Unirme al canal", onClick: () => { toggleJoinChannel(channel.id); toast(`Te uniste a ${channel.name}`); } }] : []),
+  ];
   return (
-    <button onClick={onOpen} className="w-full flex items-center gap-3 p-3 mb-2 rounded-3xl bg-surface border border-line text-left active:scale-[.99] transition">
-      <div className="w-12 h-12 rounded-2xl grid place-items-center text-white font-bold text-lg shrink-0" style={{ background: gradCss(channel.grad) }}>
-        {channel.name.slice(0, 1)}
-      </div>
-      <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-1.5">
-          <span className="font-semibold truncate">{channel.name}</span>
-          {channel.hasCatalog && (
-            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full text-white shrink-0" style={{ background: "#2563eb" }}>SHOP</span>
-          )}
+    <>
+      <button onClick={onOpen} {...press} className="w-full flex items-center gap-3 p-3 mb-2 rounded-3xl bg-surface border border-line text-left active:scale-[.99] transition">
+        <div className="w-12 h-12 rounded-2xl grid place-items-center text-white font-bold text-lg shrink-0" style={{ background: gradCss(channel.grad) }}>
+          {channel.name.slice(0, 1)}
         </div>
-        <p className="text-xs text-dim truncate">{lastContent}</p>
-        <p className="text-[11px] text-dim">{channel.members.toLocaleString("es-MX")} miembro{channel.members === 1 ? "" : "s"}</p>
-      </div>
-      {!channel.joined && (
-        <span onClick={(e) => { e.stopPropagation(); toggleJoinChannel(channel.id); toast(`Te uniste a ${channel.name}`); }}
-          className="text-xs font-bold px-3.5 py-2 rounded-full text-white shrink-0" style={{ background: "var(--accent)" }}>
-          Unirme
-        </span>
-      )}
-      <Icon name="right" size={16} className="text-dim shrink-0" />
-    </button>
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-1.5">
+            <span className="font-semibold truncate">{channel.name}</span>
+            {channel.hasCatalog && (
+              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full text-white shrink-0" style={{ background: "#2563eb" }}>SHOP</span>
+            )}
+          </div>
+          <p className="text-xs text-dim truncate">{lastContent}</p>
+          <p className="text-[11px] text-dim">{channel.members.toLocaleString("es-MX")} miembro{channel.members === 1 ? "" : "s"}</p>
+        </div>
+        {!channel.joined && (
+          <span onClick={(e) => { e.stopPropagation(); toggleJoinChannel(channel.id); toast(`Te uniste a ${channel.name}`); }}
+            className="text-xs font-bold px-3.5 py-2 rounded-full text-white shrink-0" style={{ background: "var(--accent)" }}>
+            Unirme
+          </span>
+        )}
+        <Icon name="right" size={16} className="text-dim shrink-0" />
+      </button>
+      {/* Menú del canal: eliminar (dueño), salir o unirme */}
+      <ActionSheet open={menuOpen} onClose={() => setMenuOpen(false)} title={`Opciones de «${channel.name}»`} actions={menuActions} />
+      <ConfirmSheet
+        open={confirmDel}
+        onClose={() => setConfirmDel(false)}
+        onConfirm={async () => { await deleteChannel(channel.id); setConfirmDel(false); }}
+        label={`el canal "${channel.name}" con TODAS sus publicaciones y productos`}
+      />
+    </>
   );
 }
 
@@ -288,7 +310,7 @@ export function ChannelView({ channelId }: { channelId: string }) {
         {msgs.length === 0 && (
           <p className="text-center text-xs text-dim py-6">Aún no hay publicaciones. {ch.joined ? "¡Manda la primera!" : "Únete para ver más."}</p>
         )}
-        {msgs.map((p) => <ChannelPost key={p.id} msg={p} channelId={channelId} />)}
+        {msgs.map((p) => <ChannelPost key={p.id} msg={p} channelId={channelId} canModerate={isOwner} />)}
       </div>
 
       {/* Publicar en el canal */}
@@ -338,18 +360,21 @@ export function ChannelView({ channelId }: { channelId: string }) {
   );
 }
 
-// ============ Publicación del canal (rich, con editar/borrar por press largo) ============
-function ChannelPost({ msg, channelId }: { msg: ChannelMsg; channelId: string }) {
+// ============ Publicación del canal (press largo = editar/borrar) ============
+// El autor puede editar y borrar las suyas; el DUEÑO del canal puede
+// borrar cualquier publicación para moderar su canal.
+function ChannelPost({ msg, channelId, canModerate }: { msg: ChannelMsg; channelId: string; canModerate?: boolean }) {
   const { authUid, deleteChannelPost, editChannelPost } = useStore();
   const mine = msg.uid === authUid;
+  const canDelete = mine || !!canModerate;
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmDel, setConfirmDel] = useState(false);
   const [editing, setEditing] = useState(false);
-  const press = useLongPress(mine ? () => setMenuOpen(true) : undefined);
-  const menuActions: MenuAction[] = mine ? [
-    { icon: "edit", label: "Editar", onClick: () => setEditing(true) },
-    { icon: "trash", label: "Eliminar", danger: true, onClick: () => setConfirmDel(true) },
-  ] : [];
+  const press = useLongPress(canDelete ? () => setMenuOpen(true) : undefined);
+  const menuActions: MenuAction[] = [
+    ...(mine ? [{ icon: "edit", label: "Editar", onClick: () => setEditing(true) }] : []),
+    ...(canDelete ? [{ icon: "trash", label: "Eliminar", danger: true, onClick: () => setConfirmDel(true) }] : []),
+  ];
   return (
     <div className={`flex flex-col ${mine ? "items-end" : "items-start"}`} {...press}>
       {!mine && <span className="text-[10px] text-dim px-1">{msg.name || "Usuario"}</span>}
@@ -389,13 +414,15 @@ function ChannelPost({ msg, channelId }: { msg: ChannelMsg; channelId: string })
         <span className="block text-[10px] opacity-70 text-right mt-1">{timeAgo(msg.time)}<EditedTag edited={msg.edited} /></span>
       </div>
 
-      {/* Acciones de tu publicación: menú con editar y eliminar */}
-      <ActionSheet open={menuOpen} onClose={() => setMenuOpen(false)} title="Opciones de tu publicación" actions={menuActions} />
+      {/* Acciones de la publicación: menú con editar y eliminar */}
+      <ActionSheet open={menuOpen} onClose={() => setMenuOpen(false)} title={mine ? "Opciones de tu publicación" : "Opciones de la publicación"} actions={menuActions} />
       <ConfirmSheet
         open={confirmDel}
         onClose={() => setConfirmDel(false)}
-        onConfirm={async () => { await deleteChannelPost(channelId, msg.id); setConfirmDel(false); }}
-        label={msg.text ? `tu publicación "${msg.text.slice(0, 40)}"` : "tu publicación y su archivo"}
+        onConfirm={async () => { await deleteChannelPost(channelId, msg.id, msg.media); setConfirmDel(false); }}
+        label={mine
+          ? (msg.text ? `tu publicación "${msg.text.slice(0, 40)}"` : "tu publicación y su archivo")
+          : (msg.text ? `la publicación de ${msg.name || "este usuario"}` : "esta publicación y su archivo")}
       />
       <EditSheet
         open={editing}
