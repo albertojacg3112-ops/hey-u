@@ -3,7 +3,8 @@ export type ID = string;
 
 export type MessageKind =
   | "text" | "image" | "video" | "audio" | "file"
-  | "contact" | "location" | "link" | "product" | "order" | "system" | "sticker";
+  | "contact" | "location" | "link" | "product" | "order" | "system" | "sticker"
+  | "aviso";
 
 export interface LiveLoc { minutes: number; startedAt: number }
 
@@ -38,6 +39,11 @@ export interface Message {
   status?: "sent" | "delivered" | "read";
   reaction?: string;
   edited?: boolean;        // el autor corrigió el texto
+  // Aviso de moderación (mensaje del chat oficial de Hey U!)
+  revId?: ID;              // documento en "revisiones" con la publicación
+  label?: string;          // de qué sección era la publicación
+  motivo?: string;         // por qué rompe las reglas
+  avisoEstado?: "nuevo" | "en_verificacion" | "entendido" | "restaurada" | "rechazada";
 }
 
 export interface Chat {

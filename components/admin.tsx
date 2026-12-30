@@ -1,38 +1,46 @@
 // ============================================================
 // PANEL DE ADMINISTRADOR DE HEY U!
 // Solo para heyu.redsocial@gmail.com (dueño de la red).
-// Resumen (50/50) · Usuarios · Stickers + animaciones · Música · Publicidad · Retiros · IA
+// Resumen (50/50) · Usuarios + promoción · Muestras · Publicidad · Moderación con avisos
 // ============================================================
 "use client";
 import React, { useEffect, useMemo, useState } from "react";
-import { useStore } from "./store";
+import { useStore, type ActAs } from "./store";
 import { Icon } from "./icons";
 import { Avatar } from "./ui";
+import { GRADS } from "./data";
+import type { ID } from "./types";
 import {
   adminStats, subscribeAllUsers, adminDeleteUserDoc, adminGiveCoins, type AdminUserRow, type AdminStats,
   subscribeGiftCatalog, adminSetGift, adminDeleteGift, type GiftItem,
   subscribeMusic, adminAddMusic, adminDeleteMusic, type MusicTrack,
-  subscribeAds, adminSetAd, adminDeleteAd, type AdDoc,
+  subscribeAds, adminSetAd, adminDeleteAd, type AdDoc, AD_PLACEMENTS, adsFor,
   subscribeWithdrawals, adminProcessWithdrawal, type WithdrawalDoc,
   subscribeStickerDrafts, adminSetDraftStatus, type StickerDraft,
   subscribeGoldPurchases, type GoldPurchaseDoc,
   isEmailAdmin,
   adminSetShaamConfig, subscribeShaamConfig, shaamStatsAdmin, adminSetShaamAccess, adminResetShaamFree,
   SHAM_FREE_USES, SHAM_COST_COINS, type ShaamConfig,
-  adminBanUser, subscribeAllPostsAdmin, deletePostCloud, type AdminPostRow,
+  adminBanUser, subscribeAllPostsAdmin, type AdminPostRow,
+  adminCreatePromoUser, adminDeleteUserContent, subscribePromoUsers,
+  subscribeMuestrasOn, adminSetMuestrasOn,
+  adminRemovePublicacion, subscribeAllStoriesAdmin, fetchChannelMessagesAdmin,
+  subscribeVerificaciones, adminRestoreRevision, adminKeepDeleted, MOTIVO_BASE,
+  type AdminStoryRow, type AdminChannelMsgRow, type RevisionDoc,
   subscribeMonetization, adminSetMonetization, type MonetizationConfig,
   diagRun, type DiagRow,
 } from "./cloud";
 import { coinsToUsd } from "./gifts";
 import { GIFT_ANIMATIONS, autoAnimFor, GiftFx } from "./gift-animations";
 
-type Section = "resumen" | "usuarios" | "shaam" | "moderacion" | "monetizacion" | "monedas" | "regalos" | "musica" | "publicidad" | "retiros" | "ia" | "diagnostico";
+type Section = "resumen" | "usuarios" | "shaam" | "moderacion" | "muestras" | "monetizacion" | "monedas" | "regalos" | "musica" | "publicidad" | "retiros" | "ia" | "diagnostico";
 
 const TITLES: Record<Section, string> = {
   resumen: "Resumen de la red",
   usuarios: "Usuarios",
   shaam: "ShaamView",
   moderacion: "Moderación",
+  muestras: "Muestras",
   monetizacion: "Monetización",
   monedas: "Compras de Gold Coins",
   regalos: "Stickers de regalos",
@@ -78,6 +86,7 @@ export function AdminPanel({ onClose }: { onClose: () => void }) {
           {section === "usuarios" && <Usuarios toast={toast} />}
           {section === "shaam" && <ShaamAdmin toast={toast} />}
           {section === "moderacion" && <Moderacion toast={toast} />}
+          {section === "muestras" && <MuestrasAdmin toast={toast} />}
           {section === "monetizacion" && <Monetizacion toast={toast} />}
           {section === "monedas" && <Compras toast={toast} />}
           {section === "regalos" && <Regalos toast={toast} />}
@@ -148,9 +157,20 @@ function Resumen({ onGo }: { onGo: (s: Section) => void }) {
 }
 
 // ============ Usuarios ============
+// Lista de TODA la red + creador de "usuarios de promoción": perfiles
+// que el dueño crea desde aquí para llenar la app de contenido de
+// muestra con nombres reales. Botón "Actuar": publica como ese usuario
+// (Blynk, Wyless, Zyless, Novedades, ShaamView) hasta que se sale del modo.
 function Usuarios({ toast }: { toast: (m: string) => void }) {
+  const { s, authUid, actAs, setActAs } = useStore();
   const [rows, setRows] = useState<AdminUserRow[]>([]);
   const [q, setQ] = useState("");
+  const [formOpen, setFormOpen] = useState(false);
+  const [nombre, setNombre] = useState("");
+  const [usuario, setUsuario] = useState("");
+  const [bio, setBio] = useState("");
+  const [grad, setGrad] = useState<[string, string]>(GRADS[0]);
+  const [busy, setBusy] = useState(false);
   useEffect(() => subscribeAllUsers(setRows), []);
   const filtered = useMemo(() => {
     const t = q.trim().toLowerCase();
@@ -158,10 +178,31 @@ function Usuarios({ toast }: { toast: (m: string) => void }) {
     return rows.filter((r) => (r.name || "").toLowerCase().includes(t) || (r.email || "").toLowerCase().includes(t) || r.uid.includes(t));
   }, [rows, q]);
 
+  const crear = async () => {
+    if (!authUid) { toast("No hay sesión activa"); return; }
+    if (!nombre.trim() || !usuario.trim()) { toast("Faltan el nombre o el @usuario"); return; }
+    setBusy(true);
+    try {
+      await adminCreatePromoUser(authUid, {
+        name: nombre.trim(),
+        handle: usuario.trim().replace("@", "").toLowerCase(),
+        bio: bio.trim(),
+        grad,
+      });
+      toast(`Usuario "${nombre.trim()}" creado: ya puedes Actuar como él y publicar`);
+      setNombre(""); setUsuario(""); setBio("");
+      setFormOpen(false);
+    } catch {
+      toast("No se pudo crear (verifica tu correo como admin)");
+    }
+    setBusy(false);
+  };
+
   const del = async (r: AdminUserRow) => {
     if (!window.confirm(`¿Borrar el perfil de "${r.name || r.uid}"? También borra su saldo y su perfil de la red. La cuenta de acceso (contraseña) se elimina aparte desde Firebase Console.`)) return;
     try {
       await adminDeleteUserDoc(r.uid);
+      if (actAs?.uid === r.uid) setActAs(null);
       toast("Perfil borrado de la red");
     } catch {
       toast("No se pudo borrar (verifica tu correo como admin)");
@@ -189,22 +230,91 @@ function Usuarios({ toast }: { toast: (m: string) => void }) {
       toast("No se pudo actualizar (verifica tu correo como admin)");
     }
   };
+  // Publicar como este usuario (modo promoción)
+  const actuar = (r: AdminUserRow) => {
+    const g = (r as any).grad as [string, string] | undefined;
+    setActAs({ uid: r.uid, name: r.name || "Usuario", grad: g && g.length === 2 ? g : ["#8b5cf6", "#ec4899"] });
+    toast(`Ahora publicas como "${r.name || "Usuario"}". Todo lo que crees queda a su nombre`);
+  };
+  // Borrar todo lo publicado por un usuario (sin borrar su perfil)
+  const limpiar = async (r: AdminUserRow) => {
+    if (!window.confirm(`¿Borrar TODO el contenido publicado por "${r.name || r.uid}"? (publicaciones, historias, animes y stickers). Su perfil sigue existiendo.`)) return;
+    try {
+      await adminDeleteUserContent(r.uid);
+      toast("Contenido borrado por completo");
+    } catch {
+      toast("No se pudo borrar todo (verifica tu correo como admin)");
+    }
+  };
 
   return (
     <div className="space-y-3">
-      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar por nombre, correo o ID"
-        className="w-full bg-surface border border-line rounded-2xl px-4 py-3 text-sm outline-none focus:border-[var(--accent)]" />
+      {/* Banner del modo actuar */}
+      {actAs && (
+        <div className="rounded-3xl border border-amber-500/40 bg-amber-500/10 p-4 flex items-center gap-3">
+          <Avatar name={actAs.name} grad={actAs.grad} size={38} />
+          <div className="flex-1 min-w-0">
+            <p className="font-bold text-sm text-amber-300">Actuando como {actAs.name}</p>
+            <p className="text-[11px] text-dim">Todo lo que publiques en la app queda con SU nombre, como un usuario real</p>
+          </div>
+          <button onClick={() => setActAs(null)}
+            className="text-xs font-bold px-3 py-2 rounded-full border border-line hover:bg-white/5 shrink-0">Salir</button>
+        </div>
+      )}
+
+      <div className="flex gap-2">
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar por nombre, correo o ID"
+          className="flex-1 bg-surface border border-line rounded-2xl px-4 py-3 text-sm outline-none focus:border-[var(--accent)]" />
+        <button onClick={() => setFormOpen((v) => !v)}
+          className="grad text-white text-xs font-extrabold px-4 py-3 rounded-2xl shrink-0">+ Crear usuario</button>
+      </div>
+
+      {/* Formulario de usuario de promoción */}
+      {formOpen && (
+        <div className="rounded-3xl border border-line bg-surface p-4 space-y-2.5">
+          <p className="font-bold text-sm">Nuevo usuario de promoción</p>
+          <p className="text-[11px] text-dim">Un perfil más de la red (sin contraseña ni correo). Sirve para publicar contenido de muestra: publicaciones, canales, grupos, animes, stickers... Después lo borras desde aquí cuando lleguen usuarios reales.</p>
+          <div className="flex gap-2">
+            <input value={nombre} onChange={(e) => setNombre(e.target.value)} placeholder="Nombre (ej. Luna Márquez)"
+              className="flex-1 bg-white/5 border border-line rounded-2xl px-4 py-3 text-sm outline-none" />
+            <input value={usuario} onChange={(e) => setUsuario(e.target.value)} placeholder="@usuario"
+              className="w-1/3 bg-white/5 border border-line rounded-2xl px-4 py-3 text-sm outline-none" />
+          </div>
+          <input value={bio} onChange={(e) => setBio(e.target.value)} placeholder="Bio corta (opcional): artista, banda, tienda..."
+            className="w-full bg-white/5 border border-line rounded-2xl px-4 py-3 text-sm outline-none" />
+          <p className="text-[11px] text-dim">Color del avatar:</p>
+          <div className="flex gap-2 flex-wrap">
+            {GRADS.map((g, i) => (
+              <button key={i} onClick={() => setGrad(g)}
+                className={`w-8 h-8 rounded-full border-2 transition ${grad[0] === g[0] && grad[1] === g[1] ? "border-white" : "border-transparent"}`}
+                style={{ background: `linear-gradient(135deg, ${g[0]}, ${g[1]})` }} aria-label={`Color ${i + 1}`} />
+            ))}
+          </div>
+          <button onClick={crear} disabled={busy}
+            className="grad w-full text-white font-bold rounded-2xl py-3 text-sm disabled:opacity-60">
+            {busy ? "Creando..." : "Crear usuario"}
+          </button>
+        </div>
+      )}
+
       <p className="text-[11px] text-dim px-1">{rows.length} usuarios en total</p>
       {filtered.map((r) => (
         <div key={r.uid} className="rounded-3xl border border-line bg-surface p-4 flex items-center gap-3">
-          <Avatar name={r.name || "?"} grad={["#8b5cf6", "#ec4899"]} size={40} />
+          <Avatar name={r.name || "?"} grad={((r as any).grad ?? ["#8b5cf6", "#ec4899"]) as [string, string]} size={40} />
           <div className="flex-1 min-w-0">
-            <p className="font-semibold text-sm truncate">{r.name || "—"} {r.role === "admin" && <span className="text-[10px] grad text-white px-1.5 py-0.5 rounded-full ml-1">admin</span>}{r.banned && <span className="text-[10px] bg-rose-500/20 text-rose-400 px-1.5 py-0.5 rounded-full ml-1">bloqueado</span>}{r.shaamAccess && <span className="text-[10px] bg-orange-500/20 text-orange-400 px-1.5 py-0.5 rounded-full ml-1">VIP ShaamView</span>}</p>
+            <p className="font-semibold text-sm truncate">{r.name || "—"} {r.role === "admin" && <span className="text-[10px] grad text-white px-1.5 py-0.5 rounded-full ml-1">admin</span>}{r.promo && <span className="text-[10px] bg-sky-500/20 text-sky-400 px-1.5 py-0.5 rounded-full ml-1">promoción</span>}{r.banned && <span className="text-[10px] bg-rose-500/20 text-rose-400 px-1.5 py-0.5 rounded-full ml-1">bloqueado</span>}{r.shaamAccess && <span className="text-[10px] bg-orange-500/20 text-orange-400 px-1.5 py-0.5 rounded-full ml-1">VIP ShaamView</span>}</p>
             <p className="text-[11px] text-dim truncate">{r.email || r.phone || r.uid}</p>
             <p className="text-[11px] text-dim">{r.goldCoins ?? 0} 🪙 compradas · {r.goldCoinsGifted ?? 0} 🪙 regaladas · ganó {coinsToUsd(r.giftsReceivedCoins ?? 0).toFixed(2)} USD</p>
           </div>
+          {actAs?.uid === r.uid ? (
+            <button onClick={() => setActAs(null)} className="text-xs font-bold px-3 py-2 rounded-full bg-amber-500/15 text-amber-400 shrink-0">Salir</button>
+          ) : (
+            <button onClick={() => actuar(r)} title="Publicar como este usuario"
+              className="text-xs font-bold px-3 py-2 rounded-full bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 shrink-0">Actuar</button>
+          )}
           <button onClick={() => give(r)} className="text-xs font-bold px-3 py-2 rounded-full border border-line hover:bg-white/5 shrink-0" title="Regalar coins">🪙</button>
           <button onClick={() => ban(r)} className={`text-xs font-bold px-3 py-2 rounded-full shrink-0 ${r.banned ? "border border-line hover:bg-white/5" : "bg-amber-500/15 text-amber-400 hover:bg-amber-500/25"}`}>{r.banned ? "Desbloquear" : "Bloquear"}</button>
+          {r.promo && <button onClick={() => limpiar(r)} className="text-xs font-bold px-3 py-2 rounded-full bg-white/10 text-dim hover:bg-white/15 shrink-0" title="Borrar todo lo que publicó">Contenido</button>}
           <button onClick={() => del(r)} className="text-xs font-bold px-3 py-2 rounded-full bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 shrink-0">Borrar</button>
         </div>
       ))}
@@ -456,6 +566,8 @@ function Musica({ toast }: { toast: (m: string) => void }) {
 }
 
 // ============ Publicidad ============
+// El dueño crea anuncios y elige EN QUÉ SECCIÓN aparecen:
+// todas, Blynk, Wyless, Zyless o ShaamView.
 function Publicidad({ toast }: { toast: (m: string) => void }) {
   const [list, setList] = useState<AdDoc[]>([]);
   const [brand, setBrand] = useState("");
@@ -463,18 +575,20 @@ function Publicidad({ toast }: { toast: (m: string) => void }) {
   const [body, setBody] = useState("");
   const [cta, setCta] = useState("Ver más");
   const [url, setUrl] = useState("");
+  const [placement, setPlacement] = useState<AdDoc["placement"]>("todo");
   useEffect(() => subscribeAds(setList), []);
   const add = async () => {
     if (!brand.trim() || !title.trim()) { toast("Falta la marca o el título"); return; }
     try {
-      await adminSetAd({ brand: brand.trim(), title: title.trim(), body: body.trim(), cta: cta.trim() || "Ver más", url: url.trim(), active: true, color: "#f97316" });
+      await adminSetAd({ brand: brand.trim(), title: title.trim(), body: body.trim(), cta: cta.trim() || "Ver más", url: url.trim(), active: true, color: "#f97316", placement });
       setBrand(""); setTitle(""); setBody(""); setCta("Ver más"); setUrl("");
-      toast("Anuncio creado (aparece en Blynk)");
+      const donde = AD_PLACEMENTS.find((p) => p.id === placement)?.label ?? "Todas las secciones";
+      toast(`Anuncio creado (aparece en: ${donde})`);
     } catch { toast("No se pudo crear (verifica tu correo como admin)"); }
   };
   return (
     <div className="space-y-3">
-      <p className="text-[11px] text-dim px-1">Los anuncios activos aparecen marcados como "Publicidad" en el Blynk de todos los usuarios.</p>
+      <p className="text-[11px] text-dim px-1">Los anuncios activos aparecen marcados como "Publicidad" en la sección que elijas. Los antiguos sin ubicación se ven en todas.</p>
       <div className="rounded-3xl border border-line bg-surface p-4 space-y-2">
         <div className="flex gap-2">
           <input value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="Marca" className="w-1/3 bg-white/5 border border-line rounded-2xl px-4 py-3 text-sm outline-none" />
@@ -484,6 +598,15 @@ function Publicidad({ toast }: { toast: (m: string) => void }) {
         <div className="flex gap-2">
           <input value={cta} onChange={(e) => setCta(e.target.value)} placeholder="Botón" className="w-1/3 bg-white/5 border border-line rounded-2xl px-4 py-3 text-sm outline-none" />
           <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="Enlace (opcional)" className="flex-1 bg-white/5 border border-line rounded-2xl px-4 py-3 text-sm outline-none" />
+        </div>
+        <p className="text-[11px] text-dim pt-1">¿Dónde debe verse?</p>
+        <div className="flex gap-2 flex-wrap">
+          {AD_PLACEMENTS.map((p) => (
+            <button key={p.id} onClick={() => setPlacement(p.id)}
+              className={`text-xs font-bold px-3 py-2 rounded-full border transition ${placement === p.id ? "grad text-white border-transparent" : "border-line text-dim hover:bg-white/5"}`}>
+              {p.label}
+            </button>
+          ))}
         </div>
         <button onClick={add} className="grad w-full text-white font-bold rounded-2xl py-3 text-sm">Crear anuncio</button>
       </div>
@@ -499,6 +622,7 @@ function Publicidad({ toast }: { toast: (m: string) => void }) {
               className="text-xs font-bold px-2.5 py-1.5 rounded-full bg-rose-500/15 text-rose-400">Borrar</button>
           </div>
           {a.body && <p className="text-[12px] text-dim mt-1">{a.body}</p>}
+          <p className="text-[10px] text-dim mt-1">Se ve en: {AD_PLACEMENTS.find((p) => p.id === (a.placement || "todo"))?.label ?? "Todas las secciones"}</p>
         </div>
       ))}
     </div>
@@ -687,41 +811,189 @@ function ShaamAdmin({ toast }: { toast: (m: string) => void }) {
 }
 
 // ============ Moderación · publicaciones de la red ============
+// El dueño borra publicaciones que rompan las reglas. Al borrar:
+//  · La publicación desaparece de la red (se guarda en "revisiones")
+//  · El autor recibe un mensaje en Wyless del chat oficial de Hey U!
+//    con el motivo y el botón "Enviar a verificación"
+//  · Si el autor pide verificación, la solicitud aparece aquí para
+//    RESTAURARLA o mantenerla eliminada.
 function Moderacion({ toast }: { toast: (m: string) => void }) {
+  const [tab, setTab] = useState<"posts" | "stories" | "canal" | "verif">("posts");
   const [rows, setRows] = useState<AdminPostRow[]>([]);
+  const [stories, setStories] = useState<AdminStoryRow[]>([]);
+  const [msgs, setMsgs] = useState<AdminChannelMsgRow[]>([]);
+  const [verif, setVerif] = useState<RevisionDoc[]>([]);
   const [q, setQ] = useState("");
+  const [loadingMsgs, setLoadingMsgs] = useState(false);
   useEffect(() => subscribeAllPostsAdmin(setRows), []);
+  useEffect(() => subscribeAllStoriesAdmin(setStories), []);
+  useEffect(() => subscribeVerificaciones(setVerif), []);
+  const loadMsgs = async () => {
+    setLoadingMsgs(true);
+    try { setMsgs(await fetchChannelMessagesAdmin()); } catch { setMsgs([]); }
+    setLoadingMsgs(false);
+  };
+  useEffect(() => { if (tab === "canal" && msgs.length === 0) void loadMsgs(); }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const filtered = useMemo(() => {
     const t = q.trim().toLowerCase();
-    if (!t) return rows;
-    return rows.filter((r) => (r.name || "").toLowerCase().includes(t) || (r.text || "").toLowerCase().includes(t));
-  }, [rows, q]);
+    const base = tab === "stories" ? stories : rows;
+    if (!t) return base as any[];
+    return base.filter((r: any) => (r.name || "").toLowerCase().includes(t) || (r.text || "").toLowerCase().includes(t));
+  }, [rows, stories, q, tab]);
+  const filteredMsgs = useMemo(() => {
+    const t = q.trim().toLowerCase();
+    if (!t) return msgs;
+    return msgs.filter((r) => (r.name || "").toLowerCase().includes(t) || (r.text || "").toLowerCase().includes(t));
+  }, [msgs, q]);
 
-  const del = async (r: AdminPostRow) => {
-    if (!window.confirm("¿Borrar esta publicación de la red? Esta acción no se puede deshacer.")) return;
+  // Pide el motivo y borra + avisa al autor
+  const removeConAviso = async (input: {
+    kind: "blynk" | "zyless" | "novedades"; docId: ID; channelId?: ID;
+    uid: ID; name?: string; text?: string; media?: string; label: string; data?: Record<string, unknown>;
+  }) => {
+    const motivo = window.prompt(`Motivo que verá "${input.name || "el autor"}" en su aviso (puedes editarlo):`, MOTIVO_BASE);
+    if (!motivo) return; // cancelado
     try {
-      await deletePostCloud(r.id, r.media);
-      toast("Publicación borrada");
-    } catch { toast("No se pudo borrar (verifica tu rol de admin)"); }
+      await adminRemovePublicacion({ ...input, motivo });
+      toast("Publicación borrada · el autor recibió el aviso en Wyless");
+    } catch {
+      toast("No se pudo borrar (verifica tu rol de admin)");
+    }
   };
+
+  const tabs: { id: typeof tab; label: string; n?: number }[] = [
+    { id: "posts", label: "Blynk", n: rows.length },
+    { id: "stories", label: "Novedades", n: stories.length },
+    { id: "canal", label: "Zyless", n: msgs.length },
+    { id: "verif", label: "Verificaciones", n: verif.length },
+  ];
 
   return (
     <div className="space-y-3">
-      <p className="text-[11px] text-dim px-1">Últimas {rows.length} publicaciones de Blynk. Borra las que rompan las normas de la comunidad o no correspondan a la app.</p>
+      {/* Solicitudes de verificación pendientes (siempre visibles arriba) */}
+      {verif.length > 0 && (
+        <div className="rounded-3xl border border-amber-500/40 bg-amber-500/10 p-4">
+          <p className="font-bold text-sm text-amber-300">{verif.length} solicitud{verif.length > 1 ? "es" : ""} de verificación</p>
+          <p className="text-[11px] text-dim mt-0.5 mb-3">El autor no está de acuerdo y pidió una segunda revisión. Si era un error, restaura la publicación: vuelve a la red y el autor recibe la buena noticia.</p>
+          <div className="space-y-2">
+            {verif.map((v) => (
+              <div key={v.id} className="rounded-2xl border border-line bg-surface p-3">
+                <p className="text-sm font-semibold truncate">{v.name || "—"} <span className="text-[10px] text-dim font-normal">· {v.label || v.kind}</span></p>
+                {v.text && <p className="text-xs text-dim mt-0.5 line-clamp-2">"{v.text}"</p>}
+                <p className="text-[10px] text-dim mt-1">Motivo del borrado: {v.motivo}</p>
+                <div className="flex gap-2 mt-2.5">
+                  <button onClick={async () => { try { await adminRestoreRevision(v); toast("Publicación restaurada: ya vuelve a verse en la red"); } catch { toast("No se pudo restaurar"); } }}
+                    className="flex-1 grad text-white font-bold rounded-xl py-2.5 text-xs">Restaurar publicación</button>
+                  <button onClick={async () => { try { await adminKeepDeleted(v); toast("Se mantiene eliminada; el autor recibió la respuesta"); } catch { toast("No se pudo actualizar"); } }}
+                    className="flex-1 bg-rose-500/15 text-rose-400 font-bold rounded-xl py-2.5 text-xs">Mantener borrada</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Pestañas por sección */}
+      <div className="flex gap-2 overflow-x-auto pb-1">
+        {tabs.map((t) => (
+          <button key={t.id} onClick={() => setTab(t.id)}
+            className={`whitespace-nowrap text-xs font-bold px-3.5 py-2 rounded-full border transition ${tab === t.id ? "grad text-white border-transparent" : "border-line text-dim hover:bg-white/5"}`}>
+            {t.label}{typeof t.n === "number" ? ` (${t.n})` : ""}
+          </button>
+        ))}
+      </div>
+      <p className="text-[11px] text-dim px-1">Borra lo que rompa las normas. El autor siempre recibe un mensaje con el motivo y puede pedir verificación.</p>
+      {tab === "canal" && (
+        <button onClick={() => void loadMsgs()} disabled={loadingMsgs}
+          className="text-xs font-bold px-3 py-2 rounded-full border border-line hover:bg-white/5">
+          {loadingMsgs ? "Buscando..." : "Actualizar lista"}
+        </button>
+      )}
       <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar por autor o texto"
         className="w-full bg-surface border border-line rounded-2xl px-4 py-3 text-sm outline-none focus:border-[var(--accent)]" />
-      {filtered.map((r) => (
+
+      {/* Blynk y Novedades (misma estructura de fila) */}
+      {tab !== "canal" && filtered.map((r: any) => (
         <div key={r.id} className="rounded-3xl border border-line bg-surface p-4 flex items-start gap-3">
-          <Avatar name={r.name || "?"} grad={["#8b5cf6", "#ec4899"]} size={38} />
+          <Avatar name={r.name || "?"} grad={(r.grad ?? ["#8b5cf6", "#ec4899"]) as [string, string]} size={38} />
           <div className="flex-1 min-w-0">
-            <p className="font-semibold text-sm truncate">{r.name || "—"} <span className="text-[10px] text-dim font-normal">· {r.at ? new Date(r.at).toLocaleDateString("es-MX", { day: "numeric", month: "short" }) : ""}</span></p>
-            <p className="text-xs text-dim mt-0.5 line-clamp-3">{r.text || "(sin texto)"}</p>
-            {r.media && <p className="text-[10px] mt-1 font-bold" style={{ color: "var(--accent)" }}>{r.mediaKind === "video" ? "Video adjunto" : "Imagen adjunta"}</p>}
+            <p className="font-semibold text-sm truncate">{r.name || "—"} <span className="text-[10px] text-dim font-normal">· {tab === "stories" ? "Novedades (24 h)" : "Blynk"} · {r.at ? new Date(r.at).toLocaleDateString("es-MX", { day: "numeric", month: "short" }) : ""}</span></p>
+            <p className="text-xs text-dim mt-0.5 line-clamp-3">{r.text || (r.media ? "(solo foto/video)" : "(sin texto)")}</p>
           </div>
-          <button onClick={() => del(r)} className="text-xs font-bold px-3 py-2 rounded-full bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 shrink-0">Borrar</button>
+          <button onClick={() => removeConAviso({
+            kind: tab === "stories" ? "novedades" : "blynk",
+            docId: r.id, uid: r.uid, name: r.name, text: r.text, media: r.media,
+            label: tab === "stories" ? "Novedades" : "Blynk",
+            data: { ...(tab === "stories" ? { uid: r.uid, name: r.name, text: r.text, media: r.media, kind: r.kind, at: r.at, grad: r.grad, expiresAt: r.expiresAt, seenBy: r.seenBy } : r) },
+          })}
+            className="text-xs font-bold px-3 py-2 rounded-full bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 shrink-0">Borrar</button>
         </div>
       ))}
-      {filtered.length === 0 && <p className="text-sm text-dim text-center py-6">No hay publicaciones</p>}
+
+      {/* Mensajes de canales de Zyless */}
+      {tab === "canal" && filteredMsgs.map((r) => (
+        <div key={r.channelId + "__" + r.id} className="rounded-3xl border border-line bg-surface p-4 flex items-start gap-3">
+          <Avatar name={r.name || "?"} grad={["#8b5cf6", "#ec4899"]} size={38} />
+          <div className="flex-1 min-w-0">
+            <p className="font-semibold text-sm truncate">{r.name || "—"} <span className="text-[10px] text-dim font-normal">· Zyless · canal {r.channelId.slice(0, 6)}...</span></p>
+            <p className="text-xs text-dim mt-0.5 line-clamp-3">{r.text || (r.media ? "(adjunto)" : "(sin texto)")}</p>
+          </div>
+          <button onClick={() => removeConAviso({
+            kind: "zyless", docId: r.id, channelId: r.channelId, uid: r.uid, name: r.name, text: r.text, media: r.media,
+            label: "Zyless",
+            data: { uid: r.uid, name: r.name, text: r.text, media: r.media, kind: r.mediaKind, at: r.at },
+          })}
+            className="text-xs font-bold px-3 py-2 rounded-full bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 shrink-0">Borrar</button>
+        </div>
+      ))}
+
+      {(tab === "canal" ? filteredMsgs.length : filtered.length) === 0 && <p className="text-sm text-dim text-center py-6">No hay publicaciones</p>}
+    </div>
+  );
+}
+
+// ============ Muestras de la comunidad · interruptor del dueño ============
+// Encendidas: los nuevos visitantes ven ejemplos en Blynk, Zyless,
+// Novedades y ShaamView. Apagadas: se ocultan para todos (ideal cuando
+// ya hay usuarios reales publicando).
+function MuestrasAdmin({ toast }: { toast: (m: string) => void }) {
+  const [on, setOn] = useState(true);
+  useEffect(() => subscribeMuestrasOn(setOn), []);
+  const toggle = async () => {
+    const next = !on;
+    setOn(next);
+    try { await adminSetMuestrasOn(next); toast(next ? "Muestras ENCENDIDAS para todos" : "Muestras APAGADAS para todos"); }
+    catch { setOn(!next); toast("No se pudo guardar (verifica tu rol de admin)"); }
+  };
+  return (
+    <div className="space-y-3">
+      <div className="rounded-3xl border border-line bg-surface p-4">
+        <div className="flex items-center gap-3">
+          <div className="flex-1">
+            <p className="font-bold text-sm">Muestras de la comunidad</p>
+            <p className="text-[11px] text-dim mt-0.5">Ejemplos que ve la gente que entra por primera vez: los 4 animes de ShaamView, publicaciones de Blynk, canales de Zyless e historias de Novedades.</p>
+          </div>
+          <button onClick={toggle}
+            className={`relative w-14 h-8 rounded-full transition shrink-0 ${on ? "bg-emerald-500" : "bg-white/15"}`}
+            aria-label="Activar o apagar las muestras">
+            <span className={`absolute top-1 h-6 w-6 rounded-full bg-white transition-all ${on ? "left-7" : "left-1"}`} />
+          </button>
+        </div>
+        <p className="text-[11px] text-dim mt-3">
+          Cuando ya haya usuarios reales publicando, apaga el interruptor y las muestras desaparecen para TODOS al instante.
+          El contenido de los usuarios de promoción (creados desde la sección Usuarios) NO es muestra: es contenido real de la
+          red que se borra desde Usuarios → Contenido / Borrar.
+        </p>
+      </div>
+      <div className="rounded-3xl border border-sky-500/30 bg-sky-500/10 p-4">
+        <p className="font-bold text-sm text-sky-300">Cómo limpiar la app cuando crezca</p>
+        <ul className="text-[12px] text-dim mt-2 space-y-1.5">
+          <li>• Muestras fijas: apágalas aquí (sirven mientras no hay contenido real).</li>
+          <li>• Usuarios de promoción: en Usuarios usa "Contenido" para borrar todo lo publicado y "Borrar" para quitar el perfil.</li>
+          <li>• Publicaciones reales que rompan reglas: bórralas en Moderación (el autor recibe aviso).</li>
+        </ul>
+      </div>
     </div>
   );
 }

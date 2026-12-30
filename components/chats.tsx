@@ -4,7 +4,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "./store";
 import type { Chat, Contact, ID, Message, Order } from "./types";
-import { Avatar, EmptyState, GroupAvatar, IconButton, MapPreview, Modal, Sheet, useEscape } from "./ui";
+import { Avatar, AdCard, EmptyState, GroupAvatar, IconButton, MapPreview, Modal, Sheet, useEscape } from "./ui";
 import { Icon, HeyUBubble } from "./icons";
 import { dayLabel, fmtClock, fmtDayTime, fileSizeStr, gradCss, money, timeAgo } from "./data";
 import { WALLPAPERS, chatStyleClass } from "./theme";
@@ -13,7 +13,7 @@ import { InviteModal, inviteText, smsHref } from "./invite";
 import { uploadMediaFile, uploadRecordedBlob } from "./storage";
 import { MImg, MVideo, MAudio, MFileLink } from "./media-view";
 import { STICKERS } from "./stickers";
-import { PLATFORM_UID, subscribeOrderDoc } from "./cloud";
+import { PLATFORM_UID, subscribeOrderDoc, sendAvisoVerificacion, markAvisoEntendido, adsFor, subscribeAds, type AdDoc } from "./cloud";
 import { ORDER_STATUS_TEXT } from "./commerce";
 import { RichTextWithPreview } from "./link-preview";
 import { ConfirmSheet, EditSheet, EditedTag, useLongPress } from "./actions";
@@ -32,6 +32,10 @@ export function ChatList() {
   const [groupOpen, setGroupOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [discoverOpen, setDiscoverOpen] = useState(false);
+  // Publicidad destinada a Wyless (o a todas las secciones)
+  const [allAds, setAllAds] = useState<AdDoc[]>([]);
+  useEffect(() => subscribeAds(setAllAds), []);
+  const adWyless = adsFor(allAds, "wyless")[0];
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -69,7 +73,7 @@ export function ChatList() {
             </div>
           </div>
         )}
-        {filtered.map((chat) => {
+        {filtered.map((chat, i) => {
           const last = chat.messages[chat.messages.length - 1];
           const title = chat.type === "group" ? chat.name ?? "Grupo" : chat.members[0] === PLATFORM_UID ? "Hey U! Oficial" : s.contacts.find((c) => c.id === chat.members[0])?.name ?? "Chat";
           const contact = chat.type === "dm" ? s.contacts.find((c) => c.id === chat.members[0]) : undefined;
@@ -78,39 +82,43 @@ export function ChatList() {
           const st = contact ? s.stories.find((x) => x.userId === contact.id) : undefined;
           const stUnseen = st ? st.items.some((i) => !s.seenStories.includes(i.id)) : false;
           return (
-            <button key={chat.id} onClick={() => openChat(chat.id)}
-              className={`w-full flex items-center gap-3 px-4 py-3 text-left transition ${active ? "bg-white/5" : "hover:bg-white/5"}`}>
-              {chat.type === "dm" ? (
-                <span
-                  onClick={(e) => { if (st) { e.stopPropagation(); setStoryView({ userId: contact!.id, index: 0 }); } }}
-                  className={st ? "cursor-pointer" : ""}
-                  role={st ? "button" : undefined}
-                  aria-label={st ? `Ver estado de ${title}` : undefined}
-                >
-                  <Avatar name={title} grad={contact?.grad ?? ["#8b5cf6", "#ec4899"]} photo={contact?.photo} size={48}
-                    ring={!!st} seen={st ? !stUnseen : undefined} />
-                </span>
-              ) : (
-                <GroupAvatar name={title} grad={["#8b5cf6", "#22d3ee"]} size={48} />
-              )}
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="font-semibold truncate">{title}</span>
-                  {online && <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />}
-                </div>
-                <div className="flex items-center gap-1 text-sm text-dim">
-                  <PreviewText chat={chat} />
-                </div>
-              </div>
-              <div className="flex flex-col items-end gap-1.5 shrink-0">
-                <span className="text-xs text-dim">{last ? fmtDayTime(last.time) : chat.lastTime ? fmtDayTime(chat.lastTime) : ""}</span>
-                {chat.unread > 0 && (
-                  <span className="min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold text-white grid place-items-center" style={{ background: "var(--accent)" }}>
-                    {chat.unread}
+            <React.Fragment key={chat.id}>
+              <button onClick={() => openChat(chat.id)}
+                className={`w-full flex items-center gap-3 px-4 py-3 text-left transition ${active ? "bg-white/5" : "hover:bg-white/5"}`}>
+                {chat.type === "dm" ? (
+                  <span
+                    onClick={(e) => { if (st) { e.stopPropagation(); setStoryView({ userId: contact!.id, index: 0 }); } }}
+                    className={st ? "cursor-pointer" : ""}
+                    role={st ? "button" : undefined}
+                    aria-label={st ? `Ver estado de ${title}` : undefined}
+                  >
+                    <Avatar name={title} grad={contact?.grad ?? ["#8b5cf6", "#ec4899"]} photo={contact?.photo} size={48}
+                      ring={!!st} seen={st ? !stUnseen : undefined} />
                   </span>
+                ) : (
+                  <GroupAvatar name={title} grad={["#8b5cf6", "#22d3ee"]} size={48} />
                 )}
-              </div>
-            </button>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-semibold truncate">{title}</span>
+                    {online && <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />}
+                  </div>
+                  <div className="flex items-center gap-1 text-sm text-dim">
+                    <PreviewText chat={chat} />
+                  </div>
+                </div>
+                <div className="flex flex-col items-end gap-1.5 shrink-0">
+                  <span className="text-xs text-dim">{last ? fmtDayTime(last.time) : chat.lastTime ? fmtDayTime(chat.lastTime) : ""}</span>
+                  {chat.unread > 0 && (
+                    <span className="min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold text-white grid place-items-center" style={{ background: "var(--accent)" }}>
+                      {chat.unread}
+                    </span>
+                  )}
+                </div>
+              </button>
+              {/* Publicidad destinada a Wyless: aparece entre los chats */}
+              {i === 4 && adWyless && <div className="px-4 pb-1"><AdCard ad={adWyless} /></div>}
+            </React.Fragment>
           );
         })}
       </div>
@@ -680,13 +688,70 @@ function OrderMessageCard({ snap, text }: { snap?: Message["order"]; text?: stri
   );
 }
 
+// Tarjeta del aviso de moderación: llega al chat oficial de Hey U! cuando
+// el administrador elimina una publicación que rompe las reglas. El autor
+// puede pedir una segunda revisión con un toque.
+function AvisoMessageCard({ msg, chatId }: { msg: Message; chatId: ID }) {
+  const { toast } = useStore();
+  const [busy, setBusy] = useState(false);
+  const pedir = async () => {
+    if (!msg.revId) { toast("Este aviso ya no tiene publicación asociada"); return; }
+    setBusy(true);
+    try {
+      await sendAvisoVerificacion(msg.revId, chatId, msg.id);
+      toast("Solicitud enviada: revisaremos tu publicación");
+    } catch { toast("No se pudo enviar la solicitud"); }
+    setBusy(false);
+  };
+  const entender = async () => {
+    setBusy(true);
+    await markAvisoEntendido(chatId, msg.id);
+    setBusy(false);
+  };
+  const estado = msg.avisoEstado ?? "nuevo";
+  return (
+    <div className="w-[290px] rounded-2xl overflow-hidden border border-amber-500/40 bg-amber-500/10">
+      <div className="flex items-center gap-2 px-3 py-2" style={{ background: "#b45309" }}>
+        <span className="w-7 h-7 rounded-full bg-white/20 grid place-items-center text-white"><Icon name="bell" size={15} /></span>
+        <div className="flex-1 min-w-0">
+          <p className="text-[12px] font-bold text-white">Aviso de Hey U!</p>
+          <p className="text-[10px] text-white/80">Revisión de publicaciones</p>
+        </div>
+      </div>
+      <div className="p-3">
+        <p className="text-[13px] font-semibold leading-snug">{msg.motivo || "Tu publicación rompe las reglas de la comunidad"}</p>
+        {msg.label && <p className="text-[11px] text-dim mt-1">Sección: {msg.label}</p>}
+        {msg.text && <p className="text-[11px] text-dim mt-1 line-clamp-3">"{msg.text}"</p>}
+        {estado === "nuevo" && (
+          <div className="space-y-1.5 mt-3">
+            <button onClick={pedir} disabled={busy}
+              className="w-full grad text-white text-xs font-bold rounded-xl py-2.5 disabled:opacity-60">
+              Enviar a verificación
+            </button>
+            <button onClick={entender} disabled={busy}
+              className="w-full text-[11px] font-bold text-dim rounded-xl py-1.5 hover:bg-white/5">
+              Entendido, no pido revisión
+            </button>
+          </div>
+        )}
+        {estado === "en_verificacion" && <p className="text-[11px] text-amber-300 font-bold mt-3">Revisión solicitada · el equipo la está revisando</p>}
+        {estado === "entendido" && <p className="text-[11px] text-dim mt-3">Aviso leído</p>}
+        {estado === "restaurada" && <p className="text-[11px] text-emerald-400 font-bold mt-3">¡Buenas noticias! Tras la revisión, tu publicación fue restaurada.</p>}
+        {estado === "rechazada" && <p className="text-[11px] text-rose-400 font-bold mt-3">Revisión completada: la publicación no cumple las reglas y se mantiene eliminada.</p>}
+        <p className="text-[10px] text-dim mt-2">Si crees que fue un error, usa "Enviar a verificación" y el equipo la revisará de nuevo.</p>
+      </div>
+    </div>
+  );
+}
+
 function MessageBubble({ msg, chat, onOpenLightbox, onLongPress }: {
   msg: Message; chat: Chat;
   onOpenLightbox: (m: Message) => void;
   onLongPress: (m: Message) => void;
 }) {
-  const { s, authUid, contactById } = useStore();
-  const mine = msg.from === authUid || (msg.from === "me" && !authUid);
+  const { s, authUid, contactById, actAs } = useStore();
+  // Actuando como usuario de promoción, sus mensajes se ven como propios
+  const mine = msg.from === authUid || msg.from === actAs?.uid || (msg.from === "me" && !authUid);
   const isPlatform = msg.from === PLATFORM_UID;
   const author = contactById(msg.from);
   // Press largo universal: móvil (480 ms, con vibración) o doble clic/clic derecho en PC
@@ -719,6 +784,7 @@ function MessageBubble({ msg, chat, onOpenLightbox, onLongPress }: {
       );
       break;
     case "order": body = <OrderMessageCard snap={msg.order} text={msg.text} />; break;
+    case "aviso": body = <AvisoMessageCard msg={msg} chatId={chat.id} />; break;
     case "image":
       body = (
         <>

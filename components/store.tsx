@@ -28,6 +28,22 @@ function dataUriToBlob(dataUrl: string): Blob {
 
 interface Toast { id: string; msg: string }
 
+// Usuario de promoción en el que el administrador está "actuando":
+// todo lo que publique (Blynk, Wyless, Zyless, Novedades, ShaamView)
+// queda en la nube como contenido de ESE usuario, sin etiqueta de prueba.
+export interface ActAs { uid: ID; name: string; grad: [string, string] }
+const ACTAS_KEY = "heyu_actas_v1";
+
+function loadActAs(): ActAs | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(ACTAS_KEY);
+    if (!raw) return null;
+    const v = JSON.parse(raw) as ActAs;
+    return v && v.uid && v.name && Array.isArray(v.grad) && v.grad.length === 2 ? v : null;
+  } catch { return null; }
+}
+
 interface CameraRequest {
   mode: "photo" | "video";
   allowSwitch?: boolean;
@@ -61,6 +77,9 @@ interface StoreCtx {
   deferredInstall: any;
   askInstall: () => void;
   authUid: string | null;
+  // Modo "actuar como usuario de promoción" (solo administrador)
+  actAs: ActAs | null;
+  setActAs: (a: ActAs | null) => void;
   // cuenta
   register: (data: { name: string; permissions?: Partial<State["permissions"]>; email?: string; phone?: string; marketingOptIn?: boolean }) => Promise<void>;
   loginExisting: (uidA: string, email?: string) => Promise<void>;
@@ -150,6 +169,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [deferredInstall, setDeferredInstall] = useState<any>(null);
   const [authUid, setAuthUid] = useState<string | null>(null);
+  const [actAs, setActAsState] = useState<ActAs | null>(() => loadActAs());
+  const setActAs = useCallback((a: ActAs | null) => {
+    setActAsState(a);
+    try { if (a) localStorage.setItem(ACTAS_KEY, JSON.stringify(a)); else localStorage.removeItem(ACTAS_KEY); } catch { /* */ }
+  }, []);
   const prevLastAt = useRef<Map<string, number>>(new Map());
   // Cola autorreparadora: mensajes que no pudieron salir por falta de red
   const pendingSends = useRef<{ chatId: ID; chat: Chat; msg: Partial<Message>; ttl: string; tries: number }[]>([]);
@@ -235,9 +259,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }));
 
     unsubs.push(cloud.subscribeChats(authUid, (list) => {
+      // Actuando como usuario de promoción: oculta a ese personaje de la
+      // lista de miembros para que el título del chat sea el interlocutor.
+      const list2 = actAs ? list.map((c) => ({ ...c, members: c.members.filter((m) => m !== actAs.uid) })) : list;
       patchS((prev) => {
         // tono de mensaje nuevo
-        for (const c of list) {
+        for (const c of list2) {
           const prevAt = prevLastAt.current.get(c.id) ?? 0;
           if (c.lastTime && prevAt && c.lastTime > prevAt && c.lastFrom && c.lastFrom !== authUid) {
             if (prev.prefs.sounds && c.id !== openChatId) playTone(prev.prefs.toneMessages);
@@ -245,7 +272,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           if (c.lastTime) prevLastAt.current.set(c.id, c.lastTime);
         }
         // conserva los mensajes ya cargados del chat abierto
-        const merged = list.map((c) => {
+        const merged = list2.map((c) => {
           const old = prev.chats.find((x) => x.id === c.id);
           return old && old.messages.length > 0 ? { ...c, messages: old.messages } : c;
         });
@@ -261,7 +288,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     cloud.heartbeat(authUid);
 
     return () => { unsubs.forEach((u) => u()); window.clearInterval(hb); };
-  }, [active, authUid]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [active, authUid, actAs?.uid]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Mensajes del chat abierto (suscripción en vivo)
   useEffect(() => {
@@ -285,7 +312,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (!isLocal) return src;
     try {
       const { uploadBlob } = await import("./storage");
-      const up = async (blob: Blob, folder: "images" | "videos" | "files") => (await uploadBlob(authUid ?? "anon", blob, folder)).url;
+      // Actuando como usuario de promoción el archivo queda a su nombre
+      const up = async (blob: Blob, folder: "images" | "videos" | "files") => (await uploadBlob(actAs?.uid ?? authUid ?? "anon", blob, folder, undefined, !!actAs)).url;
       if (src.startsWith("blob:")) {
         const blob = await (await fetch(src)).blob();
         return await up(blob, kind === "video" ? "videos" : "images");
@@ -302,7 +330,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       // Sin Storage: fallback compresión para imágenes
       return kind === "image" ? await cloud.compressImage(src) : undefined;
     }
-  }, [authUid]);
+  }, [authUid, actAs?.uid]);
 
   const contactById = useCallback((id: ID) => s?.contacts.find((c) => c.id === id), [s?.contacts]);
 
@@ -316,26 +344,29 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [s?.contacts, s?.me.name]);
 
   const chatOfContact = useCallback((contactId: ID): Chat => {
-    const me = authUid ?? "me";
+    // Actuando como usuario de promoción, el chat se abre con SU identidad
+    const me = actAs?.uid ?? authUid ?? "me";
     const existing = s?.chats.find((c) => c.type === "dm" && c.members[0] === contactId);
     if (existing) return existing;
     const chat: Chat = { id: cloud.dmIdFor(me, contactId), type: "dm", members: [contactId], messages: [], unread: 0 };
     // espacio local para poder abrir la conversación; la nube crea el documento al enviar
     patchS((prev) => (prev.chats.some((c) => c.id === chat.id) ? prev : { ...prev, chats: [chat, ...prev.chats] }));
     return chat;
-  }, [authUid, s?.chats, patchS]);
+  }, [authUid, actAs?.uid, s?.chats, patchS]);
 
   const sendMessage = useCallback(async (chatId: ID, msg: Partial<Message>) => {
     if (!s || !authUid) return;
+    // Identidad del envío: el personaje de promoción si el dueño está actuando
+    const fromUid = actAs?.uid ?? authUid;
     let chat = s.chats.find((c) => c.id === chatId);
     if (!chat) {
       // dm nuevo con un contacto
       const contact = s.contacts.find((c) => chatId.includes(c.id));
       if (!contact) { toast("No se encontró el chat"); return; }
-      chat = { id: cloud.dmIdFor(authUid, contact.id), type: "dm", members: [contact.id], messages: [], unread: 0 };
+      chat = { id: cloud.dmIdFor(fromUid, contact.id), type: "dm", members: [contact.id], messages: [], unread: 0 };
     }
     // optimista
-    const optimistic: Message = { id: uid("m"), from: "me", kind: msg.kind ?? "text", text: msg.text, media: msg.media, time: Date.now(), status: "sent" } as Message;
+    const optimistic: Message = { id: uid("m"), from: actAs ? actAs.uid : "me", kind: msg.kind ?? "text", text: msg.text, media: msg.media, time: Date.now(), status: "sent" } as Message;
     patchS((prev) => ({
       ...prev,
       chats: prev.chats.map((c) => (c.id === chatId
@@ -344,14 +375,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }));
     try {
       const media = await resolveMedia(msg.media, msg.kind);
-      await cloud.sendMessageCloud({ ...chat, members: chat.members }, authUid, { ...msg, media }, s.prefs.temporaryMsgs);
+      await cloud.sendMessageCloud({ ...chat, members: chat.members }, fromUid, { ...msg, media }, s.prefs.temporaryMsgs, !!actAs);
     } catch {
       // AGENTE AUTORREPARADOR: en vez de perder el mensaje, queda en cola
       // y se reenvía solo cuando vuelva la conexión (o cada 45 s).
       pendingSends.current.push({ chatId, chat: { ...chat, members: chat.members }, msg, ttl: s.prefs.temporaryMsgs, tries: 0 });
       toast("Sin conexión: se enviará automáticamente al reconectar");
     }
-  }, [authUid, s, patchS, toast, resolveMedia]);
+  }, [authUid, actAs, s, patchS, toast, resolveMedia]);
 
   // Reintento automático de la cola de envíos (red, latido o pestaña visible)
   const flushPendingSends = useCallback(async () => {
@@ -435,17 +466,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const createGroup = useCallback(async (name: string, memberIds: ID[]) => {
     if (!authUid) return "";
-    const id = await cloud.createGroupCloud(name, memberIds, authUid);
+    // Actuando como usuario de promoción: el grupo lo "crea" el personaje,
+    // pero el dueño queda como miembro para poder seguirlo viendo.
+    const members = actAs ? [...new Set([...memberIds, authUid])] : memberIds;
+    const id = await cloud.createGroupCloud(name, members, actAs?.uid ?? authUid);
     toast(`Grupo ${name} creado`);
     return id;
-  }, [authUid, toast]);
+  }, [authUid, actAs, toast]);
 
   // ============ Feed ============
   const publishPost = useCallback(async (text: string, media?: string, mediaKind?: "image" | "video") => {
     if (!authUid || !s) return;
     const m = await resolveMedia(media, mediaKind);
-    await cloud.publishPostCloud(authUid, s.me.name || "Usuario", s.me.grad, text, m, mediaKind);
-  }, [authUid, s, resolveMedia]);
+    await cloud.publishPostCloud(actAs?.uid ?? authUid, actAs?.name ?? (s.me.name || "Usuario"), (actAs?.grad ?? s.me.grad) as [string, string], text, m, mediaKind, !!actAs);
+  }, [authUid, actAs, s, resolveMedia]);
 
   const likePost = useCallback((id: ID) => {
     patchS((prev) => ({
@@ -453,8 +487,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       posts: prev.posts.map((p) => (p.id === id ? { ...p, likedByMe: !p.likedByMe, likes: p.likes + (p.likedByMe ? -1 : 1) } : p)),
     }));
     const post = s?.posts.find((p) => p.id === id);
-    if (authUid && post) cloud.likePostCloud(id, authUid, !post.likedByMe);
-  }, [authUid, s?.posts, patchS]);
+    if (authUid && post) cloud.likePostCloud(id, actAs?.uid ?? authUid, !post.likedByMe);
+  }, [authUid, actAs?.uid, s?.posts, patchS]);
 
   const loadComments = useCallback((postId: ID) => {
     const unsub = cloud.subscribeComments(postId, (comments: Comment[]) => {
@@ -465,9 +499,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const addComment = useCallback(async (postId: ID, text: string) => {
     if (!authUid || !s) return;
-    await cloud.addCommentCloud(postId, authUid, s.me.name || "Usuario", s.me.grad, text);
+    await cloud.addCommentCloud(postId, actAs?.uid ?? authUid, actAs?.name ?? (s.me.name || "Usuario"), (actAs?.grad ?? s.me.grad) as [string, string], text, !!actAs);
     loadComments(postId);
-  }, [authUid, s, loadComments]);
+  }, [authUid, actAs, s, loadComments]);
 
   const deletePost = useCallback(async (id: ID) => {
     const post = s?.posts.find((p) => p.id === id);
@@ -508,12 +542,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const addStoryItem = useCallback(async (item: { kind: "text" | "image" | "video"; src?: string; text?: string; bg?: string }) => {
     if (!authUid || !s) return;
     const src = await resolveMedia(item.src, item.kind);
-    await cloud.addStoryCloud(authUid, s.me.name || "Usuario", s.me.grad, {
+    await cloud.addStoryCloud(actAs?.uid ?? authUid, actAs?.name ?? (s.me.name || "Usuario"), (actAs?.grad ?? s.me.grad) as [string, string], {
       kind: item.kind === "text" ? "text" : item.kind,
       src, text: item.text, bg: item.bg,
-    });
+    }, !!actAs);
     toast("Estado publicado · desaparece en 24 h");
-  }, [authUid, s, toast, resolveMedia]);
+  }, [authUid, actAs, s, toast, resolveMedia]);
 
   const markStorySeen = useCallback((userId: ID, itemId: ID) => {
     patchS((prev) => (prev.seenStories.includes(itemId) ? prev : { ...prev, seenStories: [...prev.seenStories, itemId] }));
@@ -547,10 +581,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const createChannel = useCallback(async (name: string, description: string) => {
     if (!authUid || !s) return "";
     const grad = GRADS[Math.floor(Math.random() * GRADS.length)];
-    const id = await cloud.createChannelCloud(authUid, name, description, grad, s.me.name || "Usuario");
+    const id = await cloud.createChannelCloud(actAs?.uid ?? authUid, name, description, grad, actAs?.name ?? (s.me.name || "Usuario"), !!actAs);
     toast("Canal creado");
     return id;
-  }, [authUid, s, toast]);
+  }, [authUid, actAs, s, toast]);
 
   const toggleJoinChannel = useCallback((id: ID) => {
     const ch = s?.channels.find((c) => c.id === id);
@@ -564,8 +598,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const postToChannel = useCallback(async (channelId: ID, data: { text: string; kind?: "text" | "image" | "video" | "file" | "link" | "product"; media?: string; file?: { name: string; size: string; mime: string }; link?: { url: string; title: string; desc?: string; image?: string }; productId?: string }) => {
     if (!authUid || !s) return;
-    await cloud.postToChannelCloud(channelId, authUid, s.me.name || "Usuario", s.me.grad, data);
-  }, [authUid, s]);
+    await cloud.postToChannelCloud(channelId, actAs?.uid ?? authUid, actAs?.name ?? (s.me.name || "Usuario"), (actAs?.grad ?? s.me.grad) as [string, string], data, !!actAs);
+  }, [authUid, actAs, s]);
 
   const deleteChannelPost = useCallback(async (channelId: ID, msgId: ID, media?: string) => {
     // Borra también el archivo adjunto (foto/video/archivo) para que la
@@ -667,13 +701,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const logout = useCallback(async () => {
     await cloud.signOutCloud();
     setAuthUid(null);
+    setActAs(null); // nunca quedarse actuando tras cerrar sesión
     const fresh = seedState();
     setS(fresh);
     setOpenChatId(null);
     setTab("chats");
     try { localStorage.setItem(LS_KEY, JSON.stringify(fresh)); } catch { /* */ }
     toast("Sesión cerrada");
-  }, [toast]);
+  }, [toast, setActAs]);
 
   const deleteAccount = useCallback(async () => {
     await cloud.deleteMyAccount();
@@ -822,6 +857,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     toasts, toast,
     deferredInstall, askInstall,
     authUid,
+    actAs, setActAs,
     register, loginExisting, logout, deleteAccount, updateMe, setAccent: (c: string) => patchS((prev) => ({ ...prev, accent: c })),
     setPref, setPermission, acceptTerms, setTourDone, setMarketingOptIn,
     blockContact, unblockContact, addImportedContacts, checkContactsOnHeyU, addEvent, deleteEvent, toggleGoing,
@@ -835,7 +871,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     } as StoreCtx;
   }, [
     s, now, tab, openChatId, openChannelId, call, storyView, camera, profileOpen, settingsOpen,
-    toasts, toast, deferredInstall, askInstall, authUid,
+    toasts, toast, deferredInstall, askInstall, authUid, actAs, setActAs,
     register, loginExisting, logout, deleteAccount, updateMe, setPref, setPermission, acceptTerms, setTourDone, setMarketingOptIn,
     blockContact, unblockContact, addImportedContacts, checkContactsOnHeyU, addEvent, deleteEvent, toggleGoing,
     starMsg, unstarMsg, setParental,

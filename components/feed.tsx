@@ -4,7 +4,7 @@
 import React, { useState } from "react";
 import { useStore } from "./store";
 import type { Comment, Post } from "./types";
-import { Avatar, EmptyState, PrimaryButton } from "./ui";
+import { AdCard, Avatar, EmptyState, PrimaryButton } from "./ui";
 import { Icon } from "./icons";
 import { timeAgo } from "./data";
 import { InviteModal } from "./invite";
@@ -12,7 +12,8 @@ import { uploadMediaFile } from "./storage";
 import { MImg, MVideo } from "./media-view";
 import { RichTextWithPreview } from "./link-preview";
 import { ActionSheet, ConfirmSheet, EditSheet, EditedTag, useLongPress, type MenuAction } from "./actions";
-import { subscribeAds, subscribeGiftCatalog, sendGiftCloud, subscribeBannedUids, subscribeMonetization, type AdDoc, type GiftItem, type MonetizationConfig } from "./cloud";
+import { subscribeAds, subscribeGiftCatalog, sendGiftCloud, subscribeBannedUids, subscribeMonetization, subscribeMuestrasOn, adsFor, type AdDoc, type GiftItem, type MonetizationConfig } from "./cloud";
+import { MuestrasBlynk } from "./muestras";
 import { useEffect } from "react";
 
 // Usuarios bloqueados por el administrador: sus publicaciones se
@@ -108,27 +109,17 @@ function PostGift({ toUid }: { toUid: string }) {
   );
 }
 
-// Tarjeta de publicidad (la crea el administrador desde su panel)
-function AdCard({ ad }: { ad: AdDoc }) {
-  return (
-    <a href={ad.url || "#"} target={ad.url ? "_blank" : undefined} rel="noreferrer"
-      className="block rounded-3xl border border-line bg-surface p-4 mt-3 active:scale-[.99] transition">
-      <div className="flex items-center gap-2">
-        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/10 text-dim">Publicidad</span>
-        <span className="text-[11px] font-bold" style={{ color: ad.color || "var(--accent)" }}>{ad.brand}</span>
-      </div>
-      <p className="font-bold text-sm mt-2">{ad.title}</p>
-      {ad.body && <p className="text-[12px] text-dim mt-0.5">{ad.body}</p>}
-      <span className="inline-block grad text-white text-xs font-bold px-3.5 py-2 rounded-full mt-3">{ad.cta}</span>
-    </a>
-  );
-}
+// Tarjeta de publicidad: vive en ui.tsx para usarse en todas las secciones
 
 export function FeedTab() {
   const { s, toast } = useStore();
   const [composeOpen, setComposeOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
-  const [ads, setAds] = useState<AdDoc[]>([]);
+  const [allAds, setAllAds] = useState<AdDoc[]>([]);
+  // Anuncios que el dueño destinó a Blynk (o a todas las secciones)
+  const ads = adsFor(allAds, "blynk");
+  // Interruptor maestro de las muestras de la comunidad (panel admin)
+  const [muestrasOn, setMuestrasOn] = useState(true);
   // Monetización controlada por el dueño: interruptor y frecuencia de anuncios
   const [monet, setMonet] = useState<MonetizationConfig>({ adsOn: true, adsEvery: 4 });
   const banned = useBannedUids();
@@ -141,7 +132,8 @@ export function FeedTab() {
     return () => window.removeEventListener("heyu-compose", onCompose);
   }, []);
   // Anuncios del administrador, con la frecuencia que fije en su panel
-  useEffect(() => subscribeAds(setAds), []);
+  useEffect(() => subscribeAds(setAllAds), []);
+  useEffect(() => subscribeMuestrasOn(setMuestrasOn), []);
   useEffect(() => subscribeMonetization(setMonet), []);
 
   return (
@@ -156,6 +148,11 @@ export function FeedTab() {
           </button>
         </div>
 
+        {/* Sin publicaciones reales: se muestran las muestras de la comunidad
+            para que el usuario vea lo que puede hacer en Blynk (el dueño
+            puede apagarlas desde su panel cuando lleguen usuarios reales) */}
+        {muestrasOn && visible.length === 0 && <MuestrasBlynk />}
+
         {visible.length === 0 && (
           <div className="px-4 mt-2">
             <div className="rounded-3xl border border-line bg-surface p-5 text-center">
@@ -168,7 +165,7 @@ export function FeedTab() {
           </div>
         )}
 
-        <div className="divide-y divide-line/60">
+        <div className={visible.length === 0 ? "hidden" : "divide-y divide-line/60"}>
           {visible.map((post, i) => (
             <React.Fragment key={post.id}>
               <PostCard post={post} />

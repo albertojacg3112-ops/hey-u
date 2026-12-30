@@ -168,7 +168,7 @@ type Folder = "images" | "videos" | "files" | "products" | "profiles";
 
 async function uploadCore(
   uid: string, blob: Blob, folder: Folder, name?: string,
-  onProgress?: (pct: number) => void, isCancelled?: () => boolean,
+  onProgress?: (pct: number) => void, isCancelled?: () => boolean, promo?: boolean,
 ): Promise<UploadResult> {
   const d = db();
   if (!d) throw new Error("Firestore no configurado");
@@ -183,6 +183,7 @@ async function uploadCore(
     size: bytes.length,
     createdAt: serverTimestamp(),
   };
+  if (promo) base.promo = true; // subido por el dueño actuando como usuario de promoción
 
   if (bytes.length <= INLINE_MAX_BYTES) {
     // Pequeño: un solo documento con data URI
@@ -200,21 +201,23 @@ async function uploadCore(
   for (let i = 0; i < chunks; i++) {
     if (isCancelled?.()) throw new Error("Subida cancelada");
     const part = bytes.subarray(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES);
-    await setDoc(doc(d, "media", id, "chunks", String(i)), { owner: uid, d: bytesToBase64(part) });
+    const chunkData: Record<string, unknown> = { owner: uid, d: bytesToBase64(part) };
+    if (promo) chunkData.promo = true;
+    await setDoc(doc(d, "media", id, "chunks", String(i)), chunkData);
     onProgress?.(Math.round(((i + 1) / chunks) * 100));
   }
   return { url: MEDIA_SCHEME + id, path: `media/${id}` };
 }
 
 // ---------- Subidas ----------
-export async function uploadBlob(uid: string, blob: Blob, folder: Folder, name?: string): Promise<UploadResult> {
-  return uploadCore(uid, blob, folder, name);
+export async function uploadBlob(uid: string, blob: Blob, folder: Folder, name?: string, promo?: boolean): Promise<UploadResult> {
+  return uploadCore(uid, blob, folder, name, undefined, undefined, promo);
 }
 
 // Sube con progreso (0-100) y permite cancelar
-export function uploadWithProgress(uid: string, blob: Blob, folder: Folder, name: string, onProgress?: (pct: number) => void): { promise: Promise<UploadResult>; cancel: () => void } {
+export function uploadWithProgress(uid: string, blob: Blob, folder: Folder, name: string, onProgress?: (pct: number) => void, promo?: boolean): { promise: Promise<UploadResult>; cancel: () => void } {
   let cancelled = false;
-  const promise = uploadCore(uid, blob, folder, name, onProgress, () => cancelled);
+  const promise = uploadCore(uid, blob, folder, name, onProgress, () => cancelled, promo);
   return { promise, cancel: () => { cancelled = true; } };
 }
 

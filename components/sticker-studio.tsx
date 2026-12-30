@@ -98,13 +98,16 @@ export function StickerThumb({ item, size = 56 }: { item: PackItem; size?: numbe
 // ESTUDIO: crear, editar, publicar y vender tus packs
 // ============================================================
 export function StickerStudio({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { authUid, s, toast } = useStore();
+  const { authUid, s, toast, actAs } = useStore();
   const [packs, setPacks] = useState<StickerPackDoc[]>([]);
   const [sales, setSales] = useState<StickerPurchaseDoc[]>([]);
   const [editing, setEditing] = useState<StickerPackDoc | null>(null);
   const [creating, setCreating] = useState(false);
   const [confirmDel, setConfirmDel] = useState<StickerPackDoc | null>(null);
   const [busyDel, setBusyDel] = useState(false);
+  // Actuando como usuario de promoción, los packs salen a SU nombre
+  const myUid = actAs?.uid ?? authUid;
+  const myName = actAs?.name ?? (s?.me?.name ?? "");
 
   useEffect(() => {
     if (!open || !authUid) return;
@@ -114,7 +117,7 @@ export function StickerStudio({ open, onClose }: { open: boolean; onClose: () =>
   }, [open, authUid]);
 
   if (!open) return null;
-  const mine = packs.filter((p) => p.ownerId === authUid);
+  const mine = packs.filter((p) => p.ownerId === myUid);
   const pendingSales = sales.filter((x) => x.status === "pendiente_pago");
   const earned = sales.filter((x) => x.status === "pagado").reduce((a, x) => a + (x.price || 0), 0);
 
@@ -187,7 +190,7 @@ export function StickerStudio({ open, onClose }: { open: boolean; onClose: () =>
       {(creating || editing) && (
         <PackEditor
           pack={editing}
-          myName={s?.me?.name ?? ""}
+          myName={myName || ""} ownerUid={myUid || ""}
           onClose={() => { setCreating(false); setEditing(null); }}
         />
       )}
@@ -222,7 +225,7 @@ function PackAdminCard({ pack, onEdit, onDelete }: { pack: StickerPackDoc; onEdi
 // ============================================================
 // Editor de pack (crear o editar)
 // ============================================================
-function PackEditor({ pack, myName, onClose }: { pack: StickerPackDoc | null; myName: string; onClose: () => void }) {
+function PackEditor({ pack, myName, ownerUid, onClose }: { pack: StickerPackDoc | null; myName: string; ownerUid: string; onClose: () => void }) {
   const { authUid, toast } = useStore();
   const [name, setName] = useState(pack?.name ?? "");
   const [price, setPrice] = useState(pack?.price ?? 0);
@@ -290,7 +293,7 @@ function PackEditor({ pack, myName, onClose }: { pack: StickerPackDoc | null; my
     setBusy(true);
     try {
       await saveStickerPack({
-        ownerId: authUid,
+        ownerId: ownerUid,
         ownerName: myName || "Usuario",
         name: name.trim(),
         items,

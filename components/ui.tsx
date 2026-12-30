@@ -3,6 +3,24 @@
 import React, { useEffect, useRef } from "react";
 import { avatarUri, gradCss } from "./data";
 import { Icon } from "./icons";
+import type { AdDoc } from "./cloud";
+
+// Tarjeta de publicidad (la crea el administrador desde su panel;
+// aparece en la sección que el dueño eligió al crear el anuncio)
+export function AdCard({ ad }: { ad: AdDoc }) {
+  return (
+    <a href={ad.url || "#"} target={ad.url ? "_blank" : undefined} rel="noreferrer"
+      className="block rounded-3xl border border-line bg-surface p-4 mt-3 active:scale-[.99] transition">
+      <div className="flex items-center gap-2">
+        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/10 text-dim">Publicidad</span>
+        <span className="text-[11px] font-bold" style={{ color: ad.color || "var(--accent)" }}>{ad.brand}</span>
+      </div>
+      <p className="font-bold text-sm mt-2">{ad.title}</p>
+      {ad.body && <p className="text-[12px] text-dim mt-0.5">{ad.body}</p>}
+      <span className="inline-block grad text-white text-xs font-bold px-3.5 py-2 rounded-full mt-3">{ad.cta}</span>
+    </a>
+  );
+}
 
 export function Avatar({ name, grad, photo, size = 44, ring, seen, className }: {
   name: string; grad: [string, string]; photo?: string; size?: number;

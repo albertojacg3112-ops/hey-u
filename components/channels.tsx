@@ -5,20 +5,28 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useStore } from "./store";
 import type { CatalogProduct } from "./types";
-import { EmptyState, IconButton, Modal, PrimaryButton, Sheet, useEscape } from "./ui";
+import { EmptyState, AdCard, IconButton, Modal, PrimaryButton, Sheet, useEscape } from "./ui";
 import { Icon } from "./icons";
 import { gradCss, money, timeAgo, fileSizeStr } from "./data";
-import { subscribeChannelMessages, type ChannelMsg, touchChannelLast, subscribeProducts, deleteProductCloud, updateProductCloud, startLiveCloud } from "./cloud";
+import { subscribeChannelMessages, type ChannelMsg, touchChannelLast, subscribeProducts, deleteProductCloud, updateProductCloud, startLiveCloud, subscribeAds, adsFor, subscribeMuestrasOn, type AdDoc } from "./cloud";
 import { LinkPreviewCard, fetchLinkMeta, firstUrl } from "./link-preview";
 import { uploadMediaFile } from "./storage";
 import { MImg, MVideo, MFileLink } from "./media-view";
 import { LiveOverlay } from "./live";
 import { buyProduct } from "./shop";
 import { ActionSheet, ConfirmSheet, EditSheet, EditedTag, useLongPress, type MenuAction } from "./actions";
+import { MuestrasZyless } from "./muestras";
 
 export function ChannelsTab() {
   const { s, openChannel } = useStore();
   const [createOpen, setCreateOpen] = useState(false);
+  // Publicidad destinada a Zyless (o a todas las secciones)
+  const [allAds, setAllAds] = useState<AdDoc[]>([]);
+  useEffect(() => subscribeAds(setAllAds), []);
+  const adZyless = adsFor(allAds, "zyless")[0];
+  // Interruptor maestro de las muestras de la comunidad (panel admin)
+  const [muestrasOn, setMuestrasOn] = useState(true);
+  useEffect(() => subscribeMuestrasOn(setMuestrasOn), []);
   const joined = s.channels.filter((c) => c.joined);
   const explore = s.channels.filter((c) => !c.joined);
   const liveOpen = s.channels.filter((c) => c.live?.active);
@@ -27,6 +35,9 @@ export function ChannelsTab() {
     <div className="flex-1 overflow-y-auto pb-28">
       <div className="px-4 py-3">
         <h2 className="text-xl font-bold mb-3">Zyless</h2>
+        {/* Sin canales reales: se muestran canales de muestra para que
+            el usuario vea lo que puede hacer en Zyless */}
+        {s.channels.length === 0 && muestrasOn && <MuestrasZyless onCrear={() => setCreateOpen(true)} />}
         {liveOpen.map((ch) => (
           <button key={"live-" + ch.id} onClick={() => openChannel(ch.id)}
             className="w-full flex items-center gap-3 rounded-2xl border border-red-500/40 bg-red-500/10 px-4 py-3 mb-2 active:scale-[.99] transition">
@@ -53,6 +64,8 @@ export function ChannelsTab() {
         <div className="px-4 pb-4">
           <p className="text-xs font-bold text-dim uppercase tracking-wide mb-2">Descubre canales</p>
           {explore.map((ch) => <ChannelCard key={ch.id} channel={ch} onOpen={() => openChannel(ch.id)} />)}
+          {/* Publicidad destinada a Zyless */}
+          {adZyless && <div className="mt-2"><AdCard ad={adZyless} /></div>}
         </div>
       )}
 

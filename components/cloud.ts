@@ -12,7 +12,7 @@ import {
   signOut, getAuth, type Auth, type ConfirmationResult,
 } from "firebase/auth";
 import {
-  addDoc, arrayRemove, arrayUnion, collection, connectFirestoreEmulator, deleteDoc, deleteField, doc,
+  addDoc, arrayRemove, arrayUnion, collection, collectionGroup, connectFirestoreEmulator, deleteDoc, deleteField, doc,
   getDoc, getDocs, getCountFromServer, getFirestore, increment, limit, onSnapshot, orderBy, query,
   runTransaction, serverTimestamp, setDoc, updateDoc, where, writeBatch,
   type Firestore,
@@ -473,23 +473,26 @@ export async function cleanupExpired(chatId: ID): Promise<void> {
 
 const TTL_HOURS: Record<string, number> = { off: 0, "24h": 24, "7d": 168, "90d": 2160 };
 
-export async function sendMessageCloud(chat: Chat, myUid: ID, msg: Partial<Message>, temporaryMsgs: string): Promise<void> {
+export async function sendMessageCloud(chat: Chat, myUid: ID, msg: Partial<Message>, temporaryMsgs: string, promo?: boolean): Promise<void> {
   const f = fb(); if (!f) throw new Error("Sin conexión");
   const members = [myUid, ...chat.members];
   const lastLabel = msg.text
     ?? (msg.kind === "image" ? "Foto" : msg.kind === "video" ? "Video" : msg.kind === "audio" ? "Nota de voz"
       : msg.kind === "file" ? `Archivo: ${msg.file?.name ?? ""}` : msg.kind === "order" ? "Pedido Hey U! Shop" : "Mensaje");
-  await setDoc(doc(f.db, "chats", chat.id), {
+  const chatData: any = {
     type: chat.type,
     members,
     name: chat.name ?? null,
     lastFrom: myUid,
     lastText: lastLabel.slice(0, 90),
     lastAt: serverTimestamp(),
-  }, { merge: true });
+  };
+  if (promo) chatData.promo = true;
+  await setDoc(doc(f.db, "chats", chat.id), chatData, { merge: true });
   const ttl = TTL_HOURS[temporaryMsgs] ?? 0;
   const at = new Date();
   const data: any = { from: myUid, kind: msg.kind ?? "text", at };
+  if (promo) data.promo = true;
   if (msg.text) data.text = msg.text;
   if (msg.media) data.media = msg.media;
   if (msg.durationSec) data.durationSec = msg.durationSec;
@@ -648,10 +651,11 @@ export function subscribePosts(myUid: ID, cb: (posts: Post[]) => void): () => vo
   });
 }
 
-export async function publishPostCloud(myUid: ID, name: string, grad: [string, string], text: string, media?: string, mediaKind?: "image" | "video"): Promise<void> {
+export async function publishPostCloud(myUid: ID, name: string, grad: [string, string], text: string, media?: string, mediaKind?: "image" | "video", promo?: boolean): Promise<void> {
   const f = fb(); if (!f) throw new Error("Sin conexión");
   const data: any = { uid: myUid, name, grad, text, at: serverTimestamp(), likes: [], commentsCount: 0 };
   if (media) { data.media = media; data.mediaKind = mediaKind ?? "image"; }
+  if (promo) data.promo = true; // publicado por el dueño actuando como usuario de promoción
   await addDoc(collection(f.db, "posts"), data);
 }
 
@@ -673,9 +677,11 @@ export function subscribeComments(postId: ID, cb: (comments: any[]) => void): ()
   });
 }
 
-export async function addCommentCloud(postId: ID, myUid: ID, name: string, grad: [string, string], text: string): Promise<void> {
+export async function addCommentCloud(postId: ID, myUid: ID, name: string, grad: [string, string], text: string, promo?: boolean): Promise<void> {
   const f = fb(); if (!f) throw new Error("Sin conexión");
-  await addDoc(collection(f.db, "posts", postId, "comments"), { uid: myUid, name, grad, text, at: serverTimestamp() });
+  const data: any = { uid: myUid, name, grad, text, at: serverTimestamp() };
+  if (promo) data.promo = true;
+  await addDoc(collection(f.db, "posts", postId, "comments"), data);
   await updateDoc(doc(f.db, "posts", postId), { commentsCount: increment(1) });
 }
 
@@ -702,13 +708,14 @@ export function subscribeStories(cb: (stories: Story[]) => void): () => void {
   });
 }
 
-export async function addStoryCloud(myUid: ID, name: string, grad: [string, string], item: { kind: "text" | "image" | "video"; src?: string; text?: string; bg?: string }): Promise<void> {
+export async function addStoryCloud(myUid: ID, name: string, grad: [string, string], item: { kind: "text" | "image" | "video"; src?: string; text?: string; bg?: string }, promo?: boolean): Promise<void> {
   const f = fb(); if (!f) throw new Error("Sin conexión");
   const at = new Date();
   const data: any = { uid: myUid, name, grad, kind: item.kind, at, expiresAt: new Date(at.getTime() + 86_400_000), seenBy: [] };
   if (item.text) data.text = item.text;
   if (item.bg) data.bg = item.bg;
   if (item.src) data.media = item.src;
+  if (promo) data.promo = true;
   await addDoc(collection(f.db, "stories"), data);
 }
 
@@ -761,12 +768,14 @@ export function subscribeChannels(myUid: ID, cb: (channels: Channel[]) => void):
   });
 }
 
-export async function createChannelCloud(myUid: ID, name: string, bio: string, grad: [string, string], ownerName: string): Promise<string> {
+export async function createChannelCloud(myUid: ID, name: string, bio: string, grad: [string, string], ownerName: string, promo?: boolean): Promise<string> {
   const f = fb(); if (!f) throw new Error("Sin conexión");
-  const ref = await addDoc(collection(f.db, "channels"), {
+  const data: any = {
     name, bio, grad, ownerId: myUid, ownerName,
     members: [myUid], membersCount: 1, createdAt: serverTimestamp(),
-  });
+  };
+  if (promo) data.promo = true;
+  const ref = await addDoc(collection(f.db, "channels"), data);
   return ref.id;
 }
 
@@ -846,13 +855,14 @@ export interface ChannelPostData {
   productId?: string;
 }
 
-export async function postToChannelCloud(channelId: ID, myUid: ID, name: string, grad: [string, string], data: ChannelPostData): Promise<void> {
+export async function postToChannelCloud(channelId: ID, myUid: ID, name: string, grad: [string, string], data: ChannelPostData, promo?: boolean): Promise<void> {
   const f = fb(); if (!f) throw new Error("Sin conexión");
   const payload: any = { uid: myUid, name, grad, text: data.text, kind: data.kind ?? "text", at: serverTimestamp() };
   if (data.media) payload.media = data.media;
   if (data.file) payload.file = data.file;
   if (data.link) payload.link = data.link;
   if (data.productId) payload.productId = data.productId;
+  if (promo) payload.promo = true;
   await addDoc(collection(f.db, "channels", channelId, "messages"), payload);
 }
 
@@ -1557,18 +1567,103 @@ export interface WithdrawalDoc {
   status: "pendiente" | "pagado" | "rechazado"; note?: string; createdAt: number;
 }
 export interface MusicTrack { id: ID; title: string; artist: string; url: string; free: boolean; createdAt: number }
-export interface AdDoc { id: ID; brand: string; title: string; body: string; cta: string; image?: string; url?: string; color?: string; active: boolean; createdAt: number }
+// Ubicaciones donde puede aparecer un anuncio (el dueño elige al crearlo)
+export type AdPlacement = "todo" | "blynk" | "wyless" | "zyless" | "shaamview";
+export const AD_PLACEMENTS: { id: AdPlacement; label: string }[] = [
+  { id: "todo", label: "Todas las secciones" },
+  { id: "blynk", label: "Blynk" },
+  { id: "wyless", label: "Wyless" },
+  { id: "zyless", label: "Zyless" },
+  { id: "shaamview", label: "ShaamView" },
+];
+export interface AdDoc { id: ID; brand: string; title: string; body: string; cta: string; image?: string; url?: string; color?: string; active: boolean; placement?: AdPlacement; createdAt: number }
+
+// Filtra los anuncios activos por sección (los viejos sin ubicación = todas)
+export function adsFor(list: AdDoc[], place: AdPlacement): AdDoc[] {
+  return list.filter((a) => !a.placement || a.placement === "todo" || a.placement === place);
+}
 export interface StickerDraft {
   id: ID; uid: ID; name: string; prompt: string; emoji: string; color: string;
   priceCoins: number; status: "pendiente" | "aprobado" | "rechazado"; createdAt: number;
 }
 export interface AdminUserRow {
   uid: ID; name?: string; email?: string; phone?: string; role?: string;
+  grad?: [string, string];
   goldCoins?: number; goldCoinsGifted?: number; giftsReceivedCoins?: number; giftsSentCoins?: number;
   platformShareCoins?: number;
   banned?: boolean;
   shaamAccess?: boolean;
+  promo?: boolean;          // usuario de promoción creado por el dueño
   createdAt?: number; lastSeen?: number;
+}
+
+// ============================================================
+// USUARIOS DE PROMOCIÓN · perfiles que crea el dueño desde su
+// panel para llenar la app de contenido de muestra con nombres
+// reales (publicaciones, canales, animes, historias...). Todo lo
+// que se publica actuando como uno de ellos queda en la nube
+// como una publicación normal de ese usuario, sin etiqueta de
+// prueba, y se puede borrar desde el panel cuando lleguen los
+// usuarios reales.
+// ============================================================
+export async function adminCreatePromoUser(adminUid: ID, p: {
+  name: string; handle: string; bio?: string; grad: [string, string];
+}): Promise<string> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  const uid = "promo_" + Date.now().toString(36) + Math.floor(Math.random() * 900 + 100);
+  await setDoc(doc(f.db, "users", uid), {
+    uid, name: p.name.slice(0, 40), handle: p.handle.slice(0, 20), grad: p.grad,
+    bio: (p.bio || "Creador de la comunidad Hey U!").slice(0, 160),
+    promo: true,
+    inviteCode: genInviteCode(),
+    createdAt: serverTimestamp(), lastSeen: serverTimestamp(), updatedAt: serverTimestamp(),
+    goldCoins: 0, goldCoinsGifted: 100,
+    ravenFreeUsed: 0, shaamFreeUsed: 0, shaamFreeDay: "",
+    giftsSentCoins: 0, giftsReceivedCoins: 0,
+  });
+  await setDoc(doc(f.db, "invites", "PROMO-" + uid.toUpperCase()), { uid, at: serverTimestamp() }, { merge: true });
+  await linkFriends(adminUid, uid); // aparece en los contactos del dueño
+  return uid;
+}
+
+// Lista en vivo de los usuarios de promoción
+export function subscribePromoUsers(cb: (rows: AdminUserRow[]) => void): () => void {
+  const f = fb(); if (!f) { cb([]); return () => {}; }
+  return resilientSubscribe((retry) => onSnapshot(
+    query(collection(f.db, "users"), where("promo", "==", true)),
+    (snap) => cb(snap.docs.map((d) => {
+      const v: any = d.data();
+      return { uid: d.id, name: v.name, grad: v.grad ?? ["#8b5cf6", "#ec4899"], promo: true, createdAt: tsMillis(v.createdAt) } as AdminUserRow;
+    })),
+    () => retry(),
+  ));
+}
+
+// Borra TODO el contenido publicado por un usuario (publicaciones,
+// historias, animes de ShaamView y packs de stickers). Útil al
+// retirar a un usuario de promoción cuando llegan usuarios reales.
+export async function adminDeleteUserContent(uid: ID): Promise<void> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  try {
+    const ps = await getDocs(query(collection(f.db, "posts"), where("uid", "==", uid), limit(200)));
+    for (const d of ps.docs) {
+      const cs = await getDocs(collection(f.db, "posts", d.id, "comments"));
+      for (const c of cs.docs.slice(0, 100)) { try { await deleteDoc(c.ref); } catch { /* */ } }
+      try { await deleteDoc(d.ref); } catch { /* */ }
+    }
+  } catch { /* */ }
+  try {
+    const ss = await getDocs(query(collection(f.db, "stories"), where("uid", "==", uid), limit(200)));
+    for (const d of ss.docs) { try { await deleteDoc(d.ref); } catch { /* */ } }
+  } catch { /* */ }
+  try {
+    const sh = await getDocs(query(collection(f.db, "shaamStories"), where("uid", "==", uid), limit(200)));
+    for (const d of sh.docs) { try { await deleteDoc(d.ref); } catch { /* */ } }
+  } catch { /* */ }
+  try {
+    const sp = await getDocs(query(collection(f.db, "stickerPacks"), where("ownerId", "==", uid), limit(100)));
+    for (const d of sp.docs) { try { await deleteDoc(d.ref); } catch { /* */ } }
+  } catch { /* */ }
 }
 
 export function isEmailAdmin(email?: string | null): boolean {
@@ -2241,10 +2336,11 @@ export function subscribeAllUsers(cb: (rows: AdminUserRow[]) => void): () => voi
       const v: any = d.data();
       return {
         uid: d.id, name: v.name, email: v.email, phone: v.phone, role: v.role,
+        grad: v.grad ?? ["#8b5cf6", "#ec4899"],
         goldCoins: v.goldCoins ?? 0, goldCoinsGifted: v.goldCoinsGifted ?? 0,
         giftsReceivedCoins: v.giftsReceivedCoins ?? 0,
         giftsSentCoins: v.giftsSentCoins ?? 0, platformShareCoins: v.platformShareCoins ?? 0,
-        banned: !!v.banned, shaamAccess: !!v.shaamAccess,
+        banned: !!v.banned, shaamAccess: !!v.shaamAccess, promo: !!v.promo,
         createdAt: tsMillis(v.createdAt), lastSeen: tsMillis(v.lastSeen),
       };
     }).sort((a: any, b: any) => (b.createdAt || 0) - (a.createdAt || 0));
@@ -2742,10 +2838,10 @@ export async function saveShaamStory(myUid: ID, name: string, grad: [string, str
   title: string; genre?: string; world?: string; styleNote?: string; kids?: boolean;
   characters: ShamCharacter[]; chapter: { number: number; title: string; hook?: string; panels: ShamPanel[] };
   cover?: string; seed?: number;
-}): Promise<ID> {
+}, promo?: boolean): Promise<ID> {
   const f = fb(); if (!f) throw new Error("Sin conexión");
   const now = Date.now();
-  const ref = await addDoc(collection(f.db, "shaamStories"), {
+  const docData: any = {
     uid: myUid, name, grad,
     title: story.title.slice(0, 90),
     genre: (story.genre || "").slice(0, 60),
@@ -2759,7 +2855,9 @@ export async function saveShaamStory(myUid: ID, name: string, grad: [string, str
     seed: story.seed ?? 0,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
-  });
+  };
+  if (promo) docData.promo = true;
+  const ref = await addDoc(collection(f.db, "shaamStories"), docData);
   return ref.id;
 }
 
@@ -2842,4 +2940,185 @@ export function subscribeAllPostsAdmin(cb: (rows: AdminPostRow[]) => void): () =
     (snap) => cb(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as AdminPostRow))),
     () => retry(),
   ));
+}
+
+// Últimas historias de Novedades (24 h) para moderar
+export interface AdminStoryRow {
+  id: ID; uid: ID; name?: string; text?: string; media?: string;
+  kind?: string; at?: number;
+}
+export function subscribeAllStoriesAdmin(cb: (rows: AdminStoryRow[]) => void): () => void {
+  const f = fb(); if (!f) { cb([]); return () => {}; }
+  return resilientSubscribe((retry) => onSnapshot(
+    query(collection(f.db, "stories"), where("expiresAt", ">", new Date()), limit(150)),
+    (snap) => cb(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as AdminStoryRow))),
+    () => retry(),
+  ));
+}
+
+// Últimas publicaciones de los canales de Zyless para moderar
+// (una lectura puntual: los mensajes viven dentro de cada canal)
+export interface AdminChannelMsgRow {
+  id: ID; channelId: ID; uid: ID; name?: string; text?: string; media?: string;
+  mediaKind?: string; at?: number;
+}
+export async function fetchChannelMessagesAdmin(): Promise<AdminChannelMsgRow[]> {
+  const f = fb(); if (!f) return [];
+  const snap = await getDocs(collectionGroup(f.db, "messages"));
+  const rows: AdminChannelMsgRow[] = [];
+  for (const d of snap.docs) {
+    const channelId = d.ref.parent.parent?.id;
+    if (!channelId || !d.ref.parent.parent?.path.startsWith("channels/")) continue;
+    const v: any = d.data();
+    rows.push({ id: d.id, channelId, uid: v.uid, name: v.name, text: v.text, media: v.media, mediaKind: v.kind, at: tsMillis(v.at) });
+  }
+  rows.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+  return rows.slice(0, 150);
+}
+
+// ============================================================
+// MODERACIÓN CON AVISO AL AUTOR · el dueño borra una publicación
+// que rompe las reglas y el autor recibe:
+//   1) Un mensaje en Wyless del chat oficial "Hey U!" con el motivo
+//   2) El botón "Enviar a verificación" para pedir una segunda revisión
+// La publicación se guarda en "revisiones" por si el dueño decide
+// restaurarla tras la verificación.
+// ============================================================
+export interface RevisionDoc {
+  id: ID;
+  kind: "blynk" | "zyless" | "novedades";
+  docId: ID;
+  channelId?: ID;
+  uid: ID;
+  name?: string;
+  text?: string;
+  media?: string;
+  motivo: string;
+  label?: string;
+  estado: "borrado" | "en_verificacion" | "restaurada" | "rechazada";
+  avisoRef?: { chatId: ID; msgId: ID };
+  data?: Record<string, unknown>;
+  createdAt?: number;
+}
+
+export const MOTIVO_BASE = "Tu publicación rompe las reglas de la comunidad. Revísalas para seguir publicando en Hey U!";
+
+// Borra una publicación de la red y avisa al autor (con opción de verificación)
+export async function adminRemovePublicacion(input: {
+  kind: "blynk" | "zyless" | "novedades";
+  docId: ID; channelId?: ID; uid: ID; name?: string; text?: string; media?: string;
+  label: string; motivo: string; data?: Record<string, unknown>;
+}): Promise<void> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  const revId = input.docId;
+  const cleanData: Record<string, unknown> = { ...(input.data ?? {}) };
+  for (const k of ["estado", "motivo", "restaurada"]) delete cleanData[k];
+  await setDoc(doc(f.db, "revisiones", revId), {
+    kind: input.kind, docId: input.docId, channelId: input.channelId ?? null,
+    uid: input.uid, name: input.name ?? null, text: input.text ?? null, media: input.media ?? null,
+    label: input.label, motivo: input.motivo, estado: "borrado",
+    data: cleanData, createdAt: serverTimestamp(),
+  });
+  // 1) Quitar la publicación de la red (el archivo adjunto se conserva
+  //    por si la verificación termina en restauración)
+  try {
+    if (input.kind === "blynk") {
+      const cs = await getDocs(collection(f.db, "posts", input.docId, "comments"));
+      for (const c of cs.docs.slice(0, 100)) { try { await deleteDoc(c.ref); } catch { /* */ } }
+      await deleteDoc(doc(f.db, "posts", input.docId));
+    } else if (input.kind === "novedades") {
+      await deleteDoc(doc(f.db, "stories", input.docId));
+    } else if (input.kind === "zyless" && input.channelId) {
+      await deleteDoc(doc(f.db, "channels", input.channelId, "messages", input.docId));
+    }
+  } catch { /* ya no existe */ }
+  // 2) Mensaje al autor desde el chat oficial de Hey U!
+  if (input.uid && input.uid !== PLATFORM_UID) {
+    const chatId = dmIdFor(input.uid, PLATFORM_UID);
+    const preview = (input.text || input.label || "").slice(0, 140);
+    const msgRef = await addDoc(collection(f.db, "chats", chatId, "messages"), {
+      from: PLATFORM_UID, kind: "aviso", revId,
+      label: input.label, motivo: input.motivo, text: preview,
+      avisoEstado: "nuevo", at: serverTimestamp(),
+    });
+    await updateDoc(doc(f.db, "revisiones", revId), { avisoRef: { chatId, msgId: msgRef.id } });
+    await setDoc(doc(f.db, "chats", chatId), {
+      type: "dm", members: [input.uid, PLATFORM_UID],
+      lastFrom: PLATFORM_UID, lastText: "Aviso de Hey U! sobre tu publicación", lastAt: serverTimestamp(),
+    }, { merge: true });
+  }
+}
+
+// Solicitudes de verificación pendientes (el autor pidió revisión)
+export function subscribeVerificaciones(cb: (rows: RevisionDoc[]) => void): () => void {
+  const f = fb(); if (!f) { cb([]); return () => {}; }
+  return resilientSubscribe((retry) => onSnapshot(
+    query(collection(f.db, "revisiones"), where("estado", "==", "en_verificacion"), limit(100)),
+    (snap) => cb(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as RevisionDoc))),
+    () => cb([]),
+  ));
+}
+
+// El autor pide que revisen su publicación (botón del aviso):
+// marca la revisión "en_verificacion" y actualiza su tarjeta del chat
+export async function sendAvisoVerificacion(revId: ID, chatId?: ID, msgId?: ID): Promise<void> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  await updateDoc(doc(f.db, "revisiones", revId), { estado: "en_verificacion" });
+  if (chatId && msgId) {
+    try { await updateDoc(doc(f.db, "chats", chatId, "messages", msgId), { avisoEstado: "en_verificacion" }); } catch { /* */ }
+  }
+}
+
+// El autor marca el aviso como leído (acepta la decisión)
+export async function markAvisoEntendido(chatId: ID, msgId: ID): Promise<void> {
+  const f = fb(); if (!f) return;
+  try { await updateDoc(doc(f.db, "chats", chatId, "messages", msgId), { avisoEstado: "entendido" }); } catch { /* */ }
+}
+
+// El dueño restaura la publicación tras la verificación
+export async function adminRestoreRevision(rev: RevisionDoc): Promise<void> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  const data: any = { ...(rev.data ?? {}), restaurada: true };
+  if (rev.kind === "blynk") {
+    await setDoc(doc(f.db, "posts", rev.docId), data, { merge: true });
+  } else if (rev.kind === "novedades") {
+    await setDoc(doc(f.db, "stories", rev.docId), data, { merge: true });
+  } else if (rev.kind === "zyless" && rev.channelId) {
+    await setDoc(doc(f.db, "channels", rev.channelId, "messages", rev.docId), data, { merge: true });
+  }
+  await updateDoc(doc(f.db, "revisiones", rev.id), { estado: "restaurada" });
+  if (rev.avisoRef) {
+    try { await updateDoc(doc(f.db, "chats", rev.avisoRef.chatId, "messages", rev.avisoRef.msgId), { avisoEstado: "restaurada" }); } catch { /* */ }
+  }
+}
+
+// El dueño confirma que la publicación se mantiene eliminada
+export async function adminKeepDeleted(rev: RevisionDoc): Promise<void> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  await updateDoc(doc(f.db, "revisiones", rev.id), { estado: "rechazada" });
+  if (rev.avisoRef) {
+    try { await updateDoc(doc(f.db, "chats", rev.avisoRef.chatId, "messages", rev.avisoRef.msgId), { avisoEstado: "rechazada" }); } catch { /* */ }
+  }
+  if (rev.media) {
+    const { deleteMedia } = await import("./storage");
+    void deleteMedia(rev.media);
+  }
+}
+
+// ============================================================
+// MUESTRAS DE LA COMUNIDAD · interruptor maestro del dueño.
+// Encendidas: los visitantes ven ejemplos (animes de ShaamView,
+// publicaciones, canales e historias de muestra). Apagadas: se
+// ocultan para TODOS, ideal cuando ya hay usuarios reales.
+// ============================================================
+export function subscribeMuestrasOn(cb: (on: boolean) => void): () => void {
+  const f = fb(); if (!f) { cb(true); return () => {}; }
+  return onSnapshot(doc(f.db, "config", "muestras"),
+    (snap) => cb((snap.data() as any)?.on !== false),
+    () => cb(true));
+}
+
+export async function adminSetMuestrasOn(on: boolean): Promise<void> {
+  const f = fb(); if (!f) throw new Error("Sin conexión");
+  await setDoc(doc(f.db, "config", "muestras"), { on, updatedAt: serverTimestamp() }, { merge: true });
 }

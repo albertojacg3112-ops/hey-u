@@ -29,7 +29,7 @@ const IDEAS = [
 ];
 
 export function StudioIA({ onClose }: { onClose: () => void }) {
-  const { authUid, s, toast } = useStore();
+  const { authUid, s, toast, actAs } = useStore();
   const gold = useMyGold();
   const [prompt, setPrompt] = useState("");
   const [freeUsed, setFreeUsed] = useState(0);
@@ -113,8 +113,8 @@ export function StudioIA({ onClose }: { onClose: () => void }) {
     if (!imgUrl || !authUid || charged === null) return;
     setPublishing(true);
     try {
-      await publishPostCloud(authUid, s.me.name || "Creador", s.me.grad,
-        prompt.trim().slice(0, 140) || "Imagen creada con Flux Studio", imgUrl, "image");
+      await publishPostCloud(actAs?.uid ?? authUid, actAs?.name ?? (s.me.name || "Creador"), (actAs?.grad ?? s.me.grad) as [string, string],
+        prompt.trim().slice(0, 140) || "Imagen creada con Flux Studio", imgUrl, "image", !!actAs);
       toast("¡Publicada en Blynk!");
       onClose();
     } catch {
@@ -127,7 +127,7 @@ export function StudioIA({ onClose }: { onClose: () => void }) {
     if (!imgUrl || !authUid || charged === null) return;
     setPublishing(true);
     try {
-      await addStoryCloud(authUid, s.me.name || "Creador", s.me.grad, { kind: "image", src: imgUrl });
+      await addStoryCloud(actAs?.uid ?? authUid, actAs?.name ?? (s.me.name || "Creador"), (actAs?.grad ?? s.me.grad) as [string, string], { kind: "image", src: imgUrl }, !!actAs);
       toast("¡Publicada en tu Historia!");
       onClose();
     } catch {

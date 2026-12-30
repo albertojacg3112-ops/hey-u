@@ -200,6 +200,16 @@ function Shell() {
       {walletOpen && <GoldWallet onClose={() => setWalletOpen(false)} />}
       <SettingsScreen />
       <LegalViewer />
+      {/* Chip del modo "actuar como usuario de promoción": siempre visible
+          para que el dueño sepa en todo momento en quién está publicado */}
+      {store.actAs && s.onboarded && (
+        <button onClick={() => store.setActAs(null)}
+          className="fixed top-[max(env(safe-area-inset-top),10px)] left-1/2 -translate-x-1/2 z-[130] max-w-[92vw] flex items-center gap-2 bg-black/85 text-white text-[11px] font-bold pl-3 pr-2.5 py-2 rounded-full border border-amber-400/50 shadow-2xl active:scale-95 transition">
+          <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+          <span className="truncate">Actúas como {store.actAs.name}</span>
+          <span className="text-amber-300 shrink-0">· Volver a ti</span>
+        </button>
+      )}
       <Toasts />
       <InstallBanner />
       <Splash />

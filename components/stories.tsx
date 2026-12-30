@@ -10,10 +10,15 @@ import { Icon, HeyULogo } from "./icons";
 import { gradCss, timeAgo } from "./data";
 import { MImg, MVideo, useMediaSrc } from "./media-view";
 import { ConfirmSheet, EditSheet, useLongPress } from "./actions";
+import { MuestrasNovedades } from "./muestras";
+import { subscribeMuestrasOn } from "./cloud";
 
 export function StoriesTab() {
   const { s, authUid, setStoryView, openCamera, setProfileOpen } = useStore();
   const [composerOpen, setComposerOpen] = useState(false);
+  // Interruptor maestro de las muestras de la comunidad (panel admin)
+  const [muestrasOn, setMuestrasOn] = useState(true);
+  useEffect(() => subscribeMuestrasOn(setMuestrasOn), []);
   // authUid vive en el contexto (no en s): corregido para que "Tu estado"
   // detecte tus historias y no las liste en Recientes.
   const others = s.stories.filter((st) => st.userId !== authUid);
@@ -35,6 +40,10 @@ export function StoriesTab() {
             </div>
             <span className="text-[11px] text-dim truncate w-full text-center">Tu estado</span>
           </button>
+
+          {/* Sin historias reales: burbujas de muestra para que el usuario
+              vea cómo funcionan las novedades de 24 h */}
+          {others.length === 0 && muestrasOn && <MuestrasNovedades />}
 
           {others.map((st) => {
             const unseen = st.items.some((i) => !s.seenStories.includes(i.id));

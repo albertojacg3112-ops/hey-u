@@ -22,6 +22,9 @@ import {
   type ShaamConfig, type ShamStory, type ShamChapter, type ShamCharacter,
 } from "./cloud";
 import { publishPostCloud } from "./cloud";
+import { Avatar, AdCard } from "./ui";
+import { MUESTRAS_SHAAM } from "./muestras-datos";
+import { subscribeAds, adsFor, subscribeMuestrasOn, type AdDoc } from "./cloud";
 
 // Ideas en tendencia (chips de inspiración rápida)
 const TRENDING = [
@@ -214,7 +217,7 @@ type ShamVoiceCtor = new () => ShamVoiceRec;
 
 // ============ Entrada principal de ShaamView ============
 export function ShaamSheet({ onClose }: { onClose: () => void }) {
-  const { authUid, s, toast } = useStore();
+  const { authUid, s, toast, actAs } = useStore();
   const gold = useMyGold();
   const isAdmin = isEmailAdmin(s.email);
   const [config, setConfig] = useState<ShaamConfig>({ enabled: true, openToAll: true });
@@ -226,7 +229,15 @@ export function ShaamSheet({ onClose }: { onClose: () => void }) {
 
   useEffect(() => subscribeShaamConfig(setConfig), []);
   useEffect(() => { if (authUid) return subscribeShaamState(authUid, setFreeUsed); }, [authUid]);
-  useEffect(() => { if (authUid) return subscribeMyStories(authUid, setStories); }, [authUid]);
+  // Biblioteca: si el dueño está actuando como usuario de promoción,
+  // aquí aparecen las historias de ESE personaje.
+  useEffect(() => { if (authUid) return subscribeMyStories(actAs?.uid ?? authUid, setStories); }, [authUid, actAs?.uid]);
+  // Publicidad destinada a ShaamView + interruptor de muestras
+  const [allAds, setAllAds] = useState<AdDoc[]>([]);
+  useEffect(() => subscribeAds(setAllAds), []);
+  const adShaam = adsFor(allAds, "shaamview")[0];
+  const [muestrasOn, setMuestrasOn] = useState(true);
+  useEffect(() => subscribeMuestrasOn(setMuestrasOn), []);
 
   const hasVip = !!gold?.shaamAccess || isAdmin;
   const busy = !!phase;
@@ -296,13 +307,13 @@ export function ShaamSheet({ onClose }: { onClose: () => void }) {
       const seed = Math.floor(Math.random() * 999_999) + 1;
       const panels = await genPanels(bible, seed, () => {});
       if (!panels.some((p) => p.img)) throw new Error("arte");
-      await saveShaamStory(authUid, s.me.name || "Creador", s.me.grad, {
+      await saveShaamStory(actAs?.uid ?? authUid, actAs?.name ?? (s.me.name || "Creador"), (actAs?.grad ?? s.me.grad) as [string, string], {
         title: bible.title, genre: bible.genre, world: bible.world, styleNote: bible.styleNote,
         kids, characters: bible.characters,
         chapter: { number: bible.chapter.number, title: bible.chapter.title, hook: bible.chapter.hook, panels },
         cover: bible.chapter.scenes[0] ? panels[0]?.img || "" : "",
         seed,
-      });
+      }, !!actAs);
       setPhase(null);
       toast(charge === "vip" ? "¡Historia creada! (acceso VIP)" : charge.kind === "free" ? "¡Historia creada! (uso gratis)" : "¡Historia creada!");
       setView("home");
@@ -422,7 +433,9 @@ export function ShaamSheet({ onClose }: { onClose: () => void }) {
       <div className="flex-1 overflow-y-auto max-w-[560px] w-full mx-auto p-4">
         {view === "home" && (
           <HomeView
-            stories={stories} freeLeft={Math.max(0, SHAM_FREE_USES - freeUsed)} vip={hasVip}
+            stories={stories} muestras={muestrasOn ? MUESTRAS_SHAAM : []}
+            ad={adShaam}
+            freeLeft={Math.max(0, SHAM_FREE_USES - freeUsed)} vip={hasVip}
             isAdmin={isAdmin}
             onNew={() => setView("create")}
             onOpen={(st) => { setOpenStory(st); setView("story"); }}
@@ -444,9 +457,11 @@ export function ShaamSheet({ onClose }: { onClose: () => void }) {
         {view === "story" && openStory && (
           <StoryView
             story={openStory} isAdmin={isAdmin}
+            esMuestra={typeof openStory.id === "string" && openStory.id.startsWith("muestra-")}
             freeLeft={Math.max(0, SHAM_FREE_USES - freeUsed)} vip={hasVip}
             onContinue={(st, extra) => continueStory(st, extra)}
             onPublish={publishChapter}
+            onGoCreate={() => { setOpenStory(null); setView("create"); }}
           />
         )}
       </div>
@@ -459,8 +474,8 @@ export function ShaamSheet({ onClose }: { onClose: () => void }) {
 }
 
 // ============ Biblioteca (inicio) ============
-function HomeView({ stories, freeLeft, vip, isAdmin, onNew, onOpen, onDelete }: {
-  stories: ShamStory[]; freeLeft: number; vip: boolean; isAdmin: boolean;
+function HomeView({ stories, muestras, ad, freeLeft, vip, isAdmin, onNew, onOpen, onDelete }: {
+  stories: ShamStory[]; muestras: ShamStory[]; ad?: AdDoc; freeLeft: number; vip: boolean; isAdmin: boolean;
   onNew: () => void; onOpen: (s: ShamStory) => void; onDelete: (s: ShamStory) => void;
 }) {
   return (
@@ -494,6 +509,35 @@ function HomeView({ stories, freeLeft, vip, isAdmin, onNew, onOpen, onDelete }: 
         className="w-full grad text-white font-extrabold rounded-3xl py-4 text-sm flex items-center justify-center gap-2 active:scale-[.99] transition shadow-lg">
         <Icon name="plus" size={18} /> Crear mi anime o historia
       </button>
+
+      {/* Publicidad destinada a ShaamView */}
+      {ad && <AdCard ad={ad} />}
+
+      {/* Muestras de la comunidad: animes completos para leer sin crear nada
+          (el dueño las puede apagar desde su panel) */}
+      {muestras.length > 0 && <div>
+        <p className="font-bold text-sm px-1">Muestras de la comunidad</p>
+        <p className="text-[11px] text-dim px-1 mb-2">Animes creados en ShaamView · toca uno y lee su capítulo 1 completo</p>
+        <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
+          {muestras.map((m) => (
+            <button key={m.id} onClick={() => onOpen(m)}
+              className="w-[150px] shrink-0 rounded-3xl border border-line bg-surface overflow-hidden text-left active:scale-[.99] transition">
+              <div className="aspect-[4/3] bg-white/5 relative">
+                {m.cover ? (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img src={m.cover} alt={m.title} className="w-full h-full object-cover" loading="lazy" />
+                ) : (
+                  <div className="w-full h-full grid place-items-center text-3xl">🎬</div>
+                )}
+              </div>
+              <div className="p-2.5">
+                <p className="font-bold text-xs truncate">{m.title}</p>
+                <p className="text-[10px] text-dim truncate">por {m.name}</p>
+              </div>
+            </button>
+          ))}
+        </div>
+      </div>}
 
       {/* Biblioteca */}
       <div>
@@ -632,8 +676,9 @@ function CreateView({ freeLeft, vip, onCreate, busy }: {
 }
 
 // ============ Detalle de la historia ============
-function StoryView({ story, freeLeft, vip, isAdmin, onContinue, onPublish }: {
-  story: ShamStory; freeLeft: number; vip: boolean; isAdmin: boolean;
+function StoryView({ story, esMuestra, onGoCreate, freeLeft, vip, isAdmin, onContinue, onPublish }: {
+  story: ShamStory; esMuestra?: boolean; onGoCreate?: () => void;
+  freeLeft: number; vip: boolean; isAdmin: boolean;
   onContinue: (s: ShamStory, extra: string) => void;
   onPublish: (s: ShamStory, ch: ShamChapter) => void;
 }) {
@@ -645,7 +690,7 @@ function StoryView({ story, freeLeft, vip, isAdmin, onContinue, onPublish }: {
   if (openCh !== null && chapters[openCh]) {
     return (
       <Reader story={story} ch={chapters[openCh]} onBack={() => setOpenCh(null)}
-        onPublish={onPublish} freeLeft={freeLeft} vip={vip} />
+        onPublish={onPublish} esMuestra={esMuestra} onGoCreate={onGoCreate} freeLeft={freeLeft} vip={vip} />
     );
   }
 
@@ -666,6 +711,16 @@ function StoryView({ story, freeLeft, vip, isAdmin, onContinue, onPublish }: {
           </div>
           <p className="text-[11px] text-dim mt-0.5">{story.genre || "Aventura"}</p>
           {story.world && <p className="text-xs text-dim mt-2 leading-relaxed">{story.world}</p>}
+          {esMuestra && story.name && (
+            <div className="flex items-center gap-2.5 mt-3 pt-3 border-t border-line">
+              <Avatar name={story.name} grad={story.grad ?? ["#8b5cf6", "#ec4899"]} size={32} />
+              <div className="flex-1 min-w-0">
+                <p className="text-xs font-bold truncate">{story.name}</p>
+                <p className="text-[10px] text-dim">Muestra de la comunidad ShaamView</p>
+              </div>
+              <span className="text-[9px] font-extrabold px-2 py-0.5 rounded-full bg-white/10 text-dim shrink-0">Muestra</span>
+            </div>
+          )}
         </div>
       </div>
 
@@ -701,7 +756,17 @@ function StoryView({ story, freeLeft, vip, isAdmin, onContinue, onPublish }: {
         </div>
       </div>
 
-      {/* Continuar historia */}
+      {/* Continuar historia (o llamado a crear si es una muestra) */}
+      {esMuestra ? (
+        <div className="rounded-3xl border border-line bg-surface p-4 text-center">
+          <p className="font-extrabold text-sm">¿Te gustó? Crea el tuyo</p>
+          <p className="text-[11px] text-dim mt-1">Job crea tu anime con voz o texto · 3 creaciones gratis cada día</p>
+          <button onClick={onGoCreate}
+            className="mt-3 w-full grad text-white font-extrabold rounded-2xl py-3.5 text-sm active:scale-[.99] transition">
+            ✨ Crear mi anime gratis
+          </button>
+        </div>
+      ) : (
       <div className="rounded-3xl border border-line bg-surface p-4">
         <p className="font-bold text-sm">Continuar la historia</p>
         <p className="text-[11px] text-dim mt-0.5">
@@ -723,14 +788,16 @@ function StoryView({ story, freeLeft, vip, isAdmin, onContinue, onPublish }: {
         )}
         {isAdmin && <p className="text-[10px] text-dim mt-2">Eres el administrador: tus creaciones no consumen coins.</p>}
       </div>
+      )}
     </div>
   );
 }
 
 // ============ Lector de capítulos (viñetas estilo manga) ============
-function Reader({ story, ch, onBack, onPublish, freeLeft, vip }: {
+function Reader({ story, ch, onBack, onPublish, esMuestra, onGoCreate, freeLeft, vip }: {
   story: ShamStory; ch: ShamChapter; onBack: () => void;
   onPublish: (s: ShamStory, ch: ShamChapter) => void;
+  esMuestra?: boolean; onGoCreate?: () => void;
   freeLeft: number; vip: boolean;
 }) {
   const { toast } = useStore();
@@ -745,7 +812,9 @@ function Reader({ story, ch, onBack, onPublish, freeLeft, vip }: {
             <p className="text-[10px] text-dim">Capítulo {ch.number}</p>
             <p className="font-bold text-sm truncate">{ch.title}</p>
           </div>
-          <button onClick={publish} className="ml-auto text-[10px] font-bold px-3 py-2 rounded-full border border-line hover:bg-white/5 shrink-0">Publicar</button>
+          {!esMuestra && (
+            <button onClick={publish} className="ml-auto text-[10px] font-bold px-3 py-2 rounded-full border border-line hover:bg-white/5 shrink-0">Publicar</button>
+          )}
         </div>
         {ch.hook && <p className="text-xs mt-2 px-1 italic" style={{ color: "var(--accent)" }}>“{ch.hook}”</p>}
       </div>
@@ -768,26 +837,42 @@ function Reader({ story, ch, onBack, onPublish, freeLeft, vip }: {
         </div>
       ))}
 
-      {/* Fin del capítulo */}
+      {/* Fin del capítulo (en muestras: llamado a crear) */}
       <div className="rounded-3xl border border-line bg-surface p-4 text-center">
         <p className="font-extrabold text-sm">Fin del capítulo {ch.number}</p>
-        <p className="text-[11px] text-dim mt-1">
-          {vip ? "Continúa gratis con tu VIP"
-            : freeLeft > 0 ? `Te quedan ${freeLeft} creaciones gratis hoy`
-            : `El próximo capítulo cuesta ${SHAM_COST_COINS} Gold Coins · mañana renuevas 3 gratis`}
-        </p>
-        <button onClick={() => { onBack(); }}
-          className="mt-3 w-full grad text-white font-extrabold rounded-2xl py-3.5 text-sm active:scale-[.99] transition">
-          Continuar esta historia
-        </button>
-        <button onClick={publish}
-          className="mt-2 w-full border border-line text-dim font-bold rounded-2xl py-3 text-sm hover:bg-white/5 transition">
-          Publicar este capítulo en Blynk
-        </button>
-        <button onClick={() => { void navigator.clipboard?.writeText(`${story.title} — Capítulo ${ch.number}: ${ch.title}`).then(() => toast("Título copiado")); }}
-          className="mt-2 w-full text-[11px] text-dim font-bold rounded-2xl py-2 hover:bg-white/5 transition">
-          Continuamos con la historia «{story.title}»
-        </button>
+        {esMuestra ? (
+          <>
+            <p className="text-[11px] text-dim mt-1">Así se ve una historia creada en ShaamView · la tuya queda guardada en tu biblioteca</p>
+            <button onClick={onGoCreate}
+              className="mt-3 w-full grad text-white font-extrabold rounded-2xl py-3.5 text-sm active:scale-[.99] transition">
+              ✨ Crear mi anime gratis
+            </button>
+            <button onClick={onBack}
+              className="mt-2 w-full border border-line text-dim font-bold rounded-2xl py-3 text-sm hover:bg-white/5 transition">
+              Volver a la biblioteca
+            </button>
+          </>
+        ) : (
+          <>
+            <p className="text-[11px] text-dim mt-1">
+              {vip ? "Continúa gratis con tu VIP"
+                : freeLeft > 0 ? `Te quedan ${freeLeft} creaciones gratis hoy`
+                : `El próximo capítulo cuesta ${SHAM_COST_COINS} Gold Coins · mañana renuevas 3 gratis`}
+            </p>
+            <button onClick={() => { onBack(); }}
+              className="mt-3 w-full grad text-white font-extrabold rounded-2xl py-3.5 text-sm active:scale-[.99] transition">
+              Continuar esta historia
+            </button>
+            <button onClick={publish}
+              className="mt-2 w-full border border-line text-dim font-bold rounded-2xl py-3 text-sm hover:bg-white/5 transition">
+              Publicar este capítulo en Blynk
+            </button>
+            <button onClick={() => { void navigator.clipboard?.writeText(`${story.title} — Capítulo ${ch.number}: ${ch.title}`).then(() => toast("Título copiado")); }}
+              className="mt-2 w-full text-[11px] text-dim font-bold rounded-2xl py-2 hover:bg-white/5 transition">
+              Continuamos con la historia «{story.title}»
+            </button>
+          </>
+        )}
       </div>
     </div>
   );
