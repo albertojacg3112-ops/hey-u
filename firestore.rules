@@ -142,14 +142,17 @@ service cloud.firestore {
       allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
 
       // Publicaciones del canal (texto, fotos, videos, archivos, links):
-      // el autor edita solo el texto y borra las suyas.
+      // el autor edita solo el texto; borrar puede el AUTOR (las suyas)
+      // y también el DUEÑO del canal (moderar cualquier publicación).
       match /messages/{msgId} {
         allow read: if signedIn();
         allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
         allow update: if signedIn()
           && resource.data.uid == request.auth.uid
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["text", "edited"]);
-        allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+        allow delete: if signedIn()
+          && (resource.data.uid == request.auth.uid
+              || get(/databases/$(database)/documents/channels/$(channelId)).data.ownerId == request.auth.uid);
       }
 
       // Catálogo de productos: todos leen; solo el dueño del canal escribe.
