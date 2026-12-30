@@ -8,8 +8,8 @@
 // guardada en su biblioteca y después se dice "continuamos con la
 // historia ..." y Job crea el SIGUIENTE capítulo con los mismos
 // personajes.
-// Economy: 3 creaciones gratis; después 50 Gold Coins por capítulo
-// (o acceso VIP concedido por el administrador).
+// Economy: 3 creaciones gratis CADA DÍA (hasta nueva orden); después
+// 50 Gold Coins por capítulo (o acceso VIP concedido por el administrador).
 // ============================================================
 import React, { useEffect, useRef, useState } from "react";
 import { useStore } from "./store";
@@ -471,13 +471,13 @@ function HomeView({ stories, freeLeft, vip, isAdmin, onNew, onOpen, onDelete }: 
             </>
           ) : freeLeft > 0 ? (
             <>
-              <p className="font-bold text-sm">{freeLeft} {freeLeft === 1 ? "creación gratis" : "creaciones gratis"}</p>
-              <p className="text-[11px] text-dim">Después: {SHAM_COST_COINS} Gold Coins por capítulo</p>
+              <p className="font-bold text-sm">{freeLeft} {freeLeft === 1 ? "creación gratis hoy" : "creaciones gratis hoy"}</p>
+              <p className="text-[11px] text-dim">Cada día se renuevan · después: {SHAM_COST_COINS} Gold Coins por capítulo</p>
             </>
           ) : (
             <>
               <p className="font-bold text-sm">{SHAM_COST_COINS} Gold Coins por capítulo</p>
-              <p className="text-[11px] text-dim">Tus creaciones gratis se usaron; recarga en el Monedero</p>
+              <p className="text-[11px] text-dim">Tus 3 gratis de hoy se usaron; vuelve mañana y se renuevan, o recarga en el Monedero</p>
             </>
           )}
         </div>
@@ -576,13 +576,13 @@ function CreateView({ freeLeft, vip, onCreate, busy }: {
         <p className="font-bold text-sm">¿Qué anime creamos hoy?</p>
         <p className="text-[11px] text-dim mt-0.5">
           {vip ? "Acceso VIP: crea sin límite"
-            : freeLeft > 0 ? `${freeLeft} de ${SHAM_FREE_USES} creaciones gratis restantes`
-            : `Este capítulo usará ${SHAM_COST_COINS} Gold Coins`}
+            : freeLeft > 0 ? `Hoy te quedan ${freeLeft} de ${SHAM_FREE_USES} creaciones gratis`
+            : `Este capítulo usará ${SHAM_COST_COINS} Gold Coins · mañana renuevas 3 gratis`}
         </p>
         <div className="relative mt-3">
           <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)}
-            placeholder='Ej: "Crea un anime de lobos donde el protagonista despierta poderes de la luna"'
-            rows={4} maxLength={600}
+            placeholder='Ej: "Crea un anime de lobos donde el protagonista despierta poderes de la luna" — puedes pegar aquí un prompt largo, de más de 8000 letras'
+            rows={6} maxLength={12000}
             className="w-full bg-white/5 border border-line rounded-2xl px-4 py-3 pr-14 text-sm outline-none focus:border-[var(--accent)] resize-none" />
           <button onClick={toggleVoice} aria-label="Dictar por voz"
             className={`absolute top-2.5 right-2.5 p-2.5 rounded-full transition ${listening ? "bg-rose-500 text-white animate-pulse" : "bg-white/10 text-dim hover:text-ink"}`}>
@@ -701,11 +701,11 @@ function StoryView({ story, freeLeft, vip, isAdmin, onContinue, onPublish }: {
         <p className="font-bold text-sm">Continuar la historia</p>
         <p className="text-[11px] text-dim mt-0.5">
           Job crea el capítulo {chapters.length + 1} con los mismos personajes
-          {vip ? " · VIP" : freeLeft > 0 ? ` · usos gratis restantes: ${freeLeft}` : ` · ${SHAM_COST_COINS} Gold Coins`}
+          {vip ? " · VIP" : freeLeft > 0 ? ` · gratis hoy: ${freeLeft} de ${SHAM_FREE_USES}` : ` · ${SHAM_COST_COINS} Gold Coins`}
         </p>
-        <input value={extra} onChange={(e) => setExtra(e.target.value)} maxLength={200}
-          placeholder="¿Algo que quieras en el próximo capítulo? (opcional)"
-          className="w-full bg-white/5 border border-line rounded-2xl px-4 py-3 text-sm outline-none focus:border-[var(--accent)] mt-3" />
+        <textarea value={extra} onChange={(e) => setExtra(e.target.value)} maxLength={12000} rows={3}
+          placeholder="¿Algo que quieras en el próximo capítulo? (opcional) — puedes pegar un prompt largo"
+          className="w-full bg-white/5 border border-line rounded-2xl px-4 py-3 text-sm outline-none focus:border-[var(--accent)] mt-3 resize-none" />
         <button onClick={() => onContinue(story, extra)}
           className="mt-3 w-full grad text-white font-extrabold rounded-2xl py-3.5 text-sm active:scale-[.99] transition">
           ▶️ Continuamos con «{story.title}» (Cap. {chapters.length + 1})
@@ -768,8 +768,8 @@ function Reader({ story, ch, onBack, onPublish, freeLeft, vip }: {
         <p className="font-extrabold text-sm">Fin del capítulo {ch.number}</p>
         <p className="text-[11px] text-dim mt-1">
           {vip ? "Continúa gratis con tu VIP"
-            : freeLeft > 0 ? `Te quedan ${freeLeft} creaciones gratis`
-            : `El próximo capítulo cuesta ${SHAM_COST_COINS} Gold Coins`}
+            : freeLeft > 0 ? `Te quedan ${freeLeft} creaciones gratis hoy`
+            : `El próximo capítulo cuesta ${SHAM_COST_COINS} Gold Coins · mañana renuevas 3 gratis`}
         </p>
         <button onClick={() => { onBack(); }}
           className="mt-3 w-full grad text-white font-extrabold rounded-2xl py-3.5 text-sm active:scale-[.99] transition">

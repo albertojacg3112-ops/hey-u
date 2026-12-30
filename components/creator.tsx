@@ -93,7 +93,7 @@ export function PlusSheet({ onClose }: { onClose: () => void }) {
             <span className="w-11 h-11 rounded-2xl bg-orange-500/15 text-orange-400 grid place-items-center shrink-0"><Icon name="zap" size={20} /></span>
             <span className="text-left">
               <p className="font-bold text-sm">ShaamView · Crea tu anime</p>
-              <p className="text-[10px] text-dim">animes, historias y mangas con personajes, poderes y más · 3 gratis</p>
+              <p className="text-[10px] text-dim">animes, historias y mangas con personajes, poderes y más · 3 gratis al día</p>
             </span>
             <span className="ml-auto text-[10px] font-bold text-orange-400">Nuevo</span>
           </button>

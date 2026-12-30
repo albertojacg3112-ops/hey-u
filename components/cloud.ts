@@ -251,7 +251,8 @@ export async function ensureUserDoc(profile: {
     data.goldCoins = 0;                // monedas COMPRADAS con dinero (empieza en 0)
     data.goldCoinsGifted = 100;        // monedas REGALADAS por la app (bienvenida, no retirables)
     data.ravenFreeUsed = 0;            // imágenes de Flux Studio gratis usadas
-    data.shaamFreeUsed = 0;            // creaciones de ShaamView gratis usadas (3 de bienvenida)
+    data.shaamFreeUsed = 0;            // creaciones gratis de ShaamView usadas HOY (3 cada día)
+    data.shaamFreeDay = "";            // día al que pertenece el contador (se reinicia cada día)
     data.giftsSentCoins = 0;
     data.giftsReceivedCoins = 0;
     await setDoc(ref, data);
@@ -2603,10 +2604,11 @@ export function subscribeCineVoice(roomId: ID, cb: (slots: CineVoiceSlots) => vo
 // viñetas del capítulo. Cada historia queda guardada y se puede
 // CONTINUAR ("continuamos con la historia X") porque toda la
 // memoria vive en Firestore.
-// Economy: 3 creaciones gratis de bienvenida; después cuestan
-// SHAM_COST_COINS Gold Coins por capítulo (o acceso VIP del admin).
+// Economy: 3 creaciones gratis CADA DÍA (hasta nueva orden del
+// administrador); después cuestan SHAM_COST_COINS Gold Coins por
+// capítulo (o acceso VIP del admin).
 // ============================================================
-export const SHAM_FREE_USES = 3;      // primeras creaciones gratis
+export const SHAM_FREE_USES = 3;      // creaciones gratis por día
 export const SHAM_COST_COINS = 50;    // después cada capítulo cuesta 50 Gold Coins
 
 export interface ShamCharacter { name: string; role?: string; appearance: string; powers?: string }
@@ -2639,20 +2641,40 @@ export async function adminSetShaamConfig(patch: Partial<ShaamConfig>): Promise<
   await setDoc(doc(f.db, "config", "shaamview"), { ...patch, updatedAt: serverTimestamp() }, { merge: true });
 }
 
-// Cuántas creaciones gratis lleva usadas este usuario
-export function subscribeShaamState(myUid: ID, cb: (freeUsed: number) => void): () => void {
-  const f = fb(); if (!f) { cb(0); return () => {}; }
-  return onSnapshot(doc(f.db, "users", myUid), (snap) => cb((snap.data() as any)?.shaamFreeUsed ?? 0), () => cb(0));
+// Día de hoy como "2026-12-29" según el reloj del dispositivo;
+// con esto el contador de creaciones gratis se reinicia cada día.
+function shaamToday(): string {
+  try { return new Date().toLocaleDateString("en-CA"); } catch { return ""; }
 }
 
-// Cobra un uso de ShaamView: las 3 primeras son gratis; después cobra
-// 50 coins (primero salen las REGALADAS y luego las COMPRADAS).
+// Cuántas creaciones gratis lleva usadas HOY este usuario
+// (si el contador es de un día anterior, ya no cuenta: hoy renueva)
+export function subscribeShaamState(myUid: ID, cb: (freeUsed: number) => void): () => void {
+  const f = fb(); if (!f) { cb(0); return () => {}; }
+  return onSnapshot(doc(f.db, "users", myUid), (snap) => {
+    const d: any = snap.data() || {};
+    const used = d.shaamFreeDay === shaamToday() ? (d.shaamFreeUsed ?? 0) : 0;
+    cb(used);
+  }, () => cb(0));
+}
+
+// Cobra un uso de ShaamView: las 3 primeras de CADA DÍA son gratis
+// (hasta nueva orden); después cobra 50 coins (primero salen las
+// REGALADAS y luego las COMPRADAS).
 export async function chargeShaamUse(myUid: ID): Promise<{ kind: "free" | "paid"; giftedUsed: number; purchasedUsed: number }> {
   const f = fb(); if (!f) throw new Error("Sin conexión");
   const snap = await getDoc(doc(f.db, "users", myUid));
-  const freeUsed = (snap.data() as any)?.shaamFreeUsed ?? 0;
+  const d: any = snap.data() || {};
+  const today = shaamToday();
+  const mismoDia = d.shaamFreeDay === today;
+  const freeUsed = mismoDia ? (d.shaamFreeUsed ?? 0) : 0;
   if (freeUsed < SHAM_FREE_USES) {
-    await updateDoc(doc(f.db, "users", myUid), { shaamFreeUsed: increment(1) });
+    if (mismoDia) {
+      await updateDoc(doc(f.db, "users", myUid), { shaamFreeUsed: increment(1), shaamFreeDay: today });
+    } else {
+      // es un día nuevo: el contador arranca de cero hoy
+      await updateDoc(doc(f.db, "users", myUid), { shaamFreeUsed: 1, shaamFreeDay: today });
+    }
     return { kind: "free", giftedUsed: 0, purchasedUsed: 0 };
   }
   const res = await spendCoinsCloud(myUid, SHAM_COST_COINS);
@@ -2664,6 +2686,8 @@ export async function refundShaamUse(myUid: ID, charge: { kind: "free" | "paid";
   const f = fb(); if (!f) return;
   try {
     if (charge.kind === "free") {
+      const d: any = (await getDoc(doc(f.db, "users", myUid))).data() || {};
+      if (d.shaamFreeDay !== shaamToday()) return; // el contador ya pertenece a otro día
       await updateDoc(doc(f.db, "users", myUid), { shaamFreeUsed: increment(-1) });
     } else {
       await updateDoc(doc(f.db, "users", myUid), {
@@ -2753,10 +2777,10 @@ export async function adminSetShaamAccess(uid: ID, granted: boolean): Promise<vo
   await updateDoc(doc(f.db, "users", uid), { shaamAccess: granted, updatedAt: serverTimestamp() });
 }
 
-// Revierte los usos gratis de ShaamView de un usuario (para pruebas)
+// Revierte los usos gratis de HOY de ShaamView de un usuario (para pruebas)
 export async function adminResetShaamFree(uid: ID): Promise<void> {
   const f = fb(); if (!f) throw new Error("Sin conexión");
-  await updateDoc(doc(f.db, "users", uid), { shaamFreeUsed: 0, updatedAt: serverTimestamp() });
+  await updateDoc(doc(f.db, "users", uid), { shaamFreeUsed: 0, shaamFreeDay: "", updatedAt: serverTimestamp() });
 }
 
 // ============ MODERACIÓN · bloquear usuarios ============

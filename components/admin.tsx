@@ -627,7 +627,7 @@ function ShaamAdmin({ toast }: { toast: (m: string) => void }) {
       <div className="rounded-3xl border border-line bg-surface p-4">
         <p className="font-bold text-sm">Cómo se paga ShaamView</p>
         <p className="text-[11px] text-dim mt-1.5">
-          Cada usuario tiene <b>{SHAM_FREE_USES} creaciones gratis</b> (crear el capítulo 1 o continuar la historia cuenta igual).
+          Cada usuario tiene <b>{SHAM_FREE_USES} creaciones gratis CADA DÍA</b> (hasta nueva orden; crear el capítulo 1 o continuar la historia cuenta igual) y se reinician solas al amanecer.
           Después, cada capítulo cuesta <b>{SHAM_COST_COINS} Gold Coins</b> (salen primero de las regaladas y luego de las compradas).
           Tú puedes regalar coins desde la sección Usuarios o dar acceso VIP sin límite abajo.
         </p>
@@ -676,7 +676,7 @@ function ShaamAdmin({ toast }: { toast: (m: string) => void }) {
                 className={`text-[11px] font-bold px-3 py-2 rounded-full shrink-0 ${r.shaamAccess ? "bg-rose-500/15 text-rose-400" : "bg-emerald-500/15 text-emerald-400"}`}>
                 {r.shaamAccess ? "Quitar" : "Dar acceso"}
               </button>
-              <button onClick={() => resetFree(r)} className="text-[11px] font-bold px-3 py-2 rounded-full border border-line shrink-0" title="Reinicia sus 3 creaciones gratis">Reset</button>
+              <button onClick={() => resetFree(r)} className="text-[11px] font-bold px-3 py-2 rounded-full border border-line shrink-0" title="Reinicia las 3 creaciones gratis de hoy">Reset</button>
             </div>
           ))}
           {filtered.length === 0 && <p className="text-sm text-dim text-center py-4">Sin usuarios</p>}
